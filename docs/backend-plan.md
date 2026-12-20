@@ -48,6 +48,14 @@ Policies: every table has RLS on and no policy for signed-out requests. Read: ow
 admin. Write: admin only, except ticks, which builders write for their own client with their
 own user id. Helper functions live in schema `app` (not exposed by the Data API).
 
+## Two projects, one rule
+
+The dev project (`threaded-workspace-dev`) holds invented data only, and it is the only
+project any agent connection (Supabase MCP) is ever scoped to. Real client data lives in a
+separate live project, created at switch-over, preferably in its own Supabase organisation,
+that no agent connection is authorised for. Migrations are the same SQL files, applied to
+the live project by hand.
+
 ## Plan tier
 
 Stay on Free until Legacy goes live on the new path, then move to Pro (about 25 USD a month)
@@ -91,8 +99,14 @@ localhost; Turnstile keys; rate limit; enable the hook; enrol your authenticator
 metrics, assembles the object the encrypted blob yields today, and hands it to hub.js.
 The Metrics page reads `metrics_daily` and the client settings (minutes per document,
 hourly rate, costs, go-live date) to compute hours returned, labour value, money protected
-and net value. Test: on preview, the test client's dashboard renders from the database;
-the Demo user sees only Demo. By hand: nothing with real data yet.
+and net value. Data: a third invented client in the dev project, "Legacy-shaped", whose
+`client_data` has every section, key and node kind the real Legacy hub has (map, lifecycle,
+workflows, data model, glossary, people, checklist phases, inputs needed, gotchas, build
+notes) with made-up names and numbers, built by a small generator script so the shape is
+exact without copying any real content. Test: on preview, the Legacy-shaped client's
+Dashboard, Metrics and every hub page render from the database with no missing section or
+console error; the Demo user sees only Demo. By hand: nothing. No real Legacy data enters
+the dev project at any session; the real load happens at switch-over, in the live project.
 
 **Session 4. Shared ticks and n8n writes.** Build: a store mode in hub.js that upserts a
 `checklist_ticks` row on change and subscribes to Realtime for the client's rows; a migration
@@ -119,8 +133,8 @@ the encrypted file and `tools/hub-keys.mjs` removed. `tools/hub-compose.mjs` sta
 trimmed hub file can still be made on your machine for the import action. README updated.
 Test: full live flow as client and as builder; the old encrypted file URL returns 404.
 By hand: rotate every old password (the old hashes and blob stay in git history); invite
-Legacy's real email; import Legacy's real hub file through the admin page. Pro plan when
-Legacy goes live.
+Legacy's real email; apply the migrations to the live project; import Legacy's real hub
+file through the admin page, signed in to the live project. Pro plan when Legacy goes live.
 
 ## Coexistence until the new path is proven
 
