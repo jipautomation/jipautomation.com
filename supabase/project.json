@@ -1,0 +1,5 @@
+{
+  "url": "https://pubdptxwqkffvmptmtmk.supabase.co",
+  "publishable_key": "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy",
+  "note": "The publishable key is public by design: it only grants what row level security allows. The secret key never goes in this repo."
+}

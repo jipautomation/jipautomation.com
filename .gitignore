@@ -2,3 +2,8 @@ node_modules/
 # Plaintext hub data never enters the repo; only assets/hub/*.enc.json does.
 assets/hub/*.plain.*
 assets/hub/*.js
+# Backend: no env files or Supabase CLI state in the repo. Only the publishable key is public.
+.env
+.env.*
+supabase/.temp/
+supabase/.branches/
