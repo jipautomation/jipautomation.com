@@ -5,7 +5,8 @@ encrypted file per client to a managed backend that can serve several clients sa
 Backend: Supabase (Postgres, Auth, Data API, Realtime). Site stays static on GitHub Pages,
 no build step, no npm in the site.
 
-Status: Session 1 built (schema and separation). Sessions 2 to 6 to come.
+Status: Sessions 1 and 2 built (schema and separation; server-checked identity on a test
+page, workspace-next.html, not linked from the site). Sessions 3 to 6 to come.
 
 ## Target design, five parts
 
@@ -80,7 +81,13 @@ Cloudflare Pages or Netlify for branch previews. Test: the preview host serves m
 Test: the check script passes as a client, a builder and the admin, and the RLS query shows
 `true` for every public table. By hand: run the SQL, create the four test users.
 
-**Session 2. Identity on the server.** Build: a new sign-in path in site.js behind a mode
+**Session 2. Identity on the server. Built** as `workspace-next.html` + `assets/ws-next.js`
+(plain fetch, no library) and `supabase/migrations/0002_identity.sql`. Delivered: email and
+password sign-in, session in sessionStorage, sign-out, reset request and set-new-password,
+admin lock flag enforced by the access-token hook and by the helpers (a locked user gets no
+token and sees no rows), TOTP enrol and challenge, admin writes require the second factor
+once enrolled, admin lock/unlock panel, check script `--expect-locked`. Deferred: CAPTCHA,
+custom SMTP, the sign-in audit function, lowering the rate limit. Original scope. Build: a new sign-in path in site.js behind a mode
 switch (email and password via the Auth API with plain fetch, no library), "Forgot password"
 and a recovery handler on workspace.html, sessionStorage so closing the tab signs out,
 a migration adding the custom access token hook that refuses a token while `locked_until`
@@ -165,6 +172,7 @@ must list every preview and local URL in its redirect allowlist or reset links w
 | Turnstile site key / secret | Site key in site.js (public); secret in Supabase Auth settings | Site key only |
 | User passwords | Hashed in Supabase's auth schema | No |
 | Admin's TOTP secret | Supabase's auth schema; your authenticator app | No |
+| Session tokens on the test page | Browser sessionStorage under `ws-next-session`, cleared on sign-out or tab close | No |
 | User sessions | Browser sessionStorage, cleared when the tab closes | No |
 | Your Supabase, Cloudflare, Resend logins | Password manager with two-factor on | No |
 | Old salted hashes and encrypted blob | Git history | Yes, until rotated they protect nothing new |

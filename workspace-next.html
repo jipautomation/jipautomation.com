@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Workspace (next) · Threaded Automation</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#FAFAF7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#09090B" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/assets/site.css?v=202610142300">
+<link rel="stylesheet" href="/assets/hub.css?v=202610142300">
+<script>try{var t=localStorage.getItem('jip-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
+<style>
+  /* Test page only. Not linked from the site. */
+  .next-banner{background:var(--accent-soft,#fff4d6);color:var(--ink);font-size:13px;padding:8px 0;text-align:center;border-bottom:1px solid var(--line)}
+  .next-wrap{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+  .next-wrap .signin{margin:48px auto}
+  .next-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:16px}
+  .next-wrap table{width:100%;border-collapse:collapse;font-size:14px}
+  .next-wrap th,.next-wrap td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  .next-wrap th{font-weight:500;color:var(--ink-3)}
+  .next-wrap td.num{font-family:var(--f-mono);text-align:right}
+  .next-wrap .qr{width:180px;height:180px;display:block;background:#fff;border-radius:8px;padding:8px;margin:8px 0}
+  .next-wrap code{font-family:var(--f-mono);font-size:12px;word-break:break-all}
+  .next-wrap .ok{color:var(--ok,#1a7f4b)}
+  .next-wrap .warn{color:var(--warn,#a1620a)}
+  .next-wrap .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .next-wrap form.inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .next-wrap form.inline input{max-width:160px}
+  .next-wrap .muted{color:var(--ink-3)}
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Site">
+  <div class="wrap">
+    <a class="brand" href="/"><img class="mark" src="/assets/brand/abalone.svg" alt="" width="28" height="28">Threaded Automation</a>
+    <div class="right"><a class="btn ghost" href="/">Back to site</a></div>
+  </div>
+</nav>
+<div class="next-banner">Test page for the server-checked sign-in. Dev project, invented data only.</div>
+<main class="next-wrap" id="app" aria-live="polite">
+  <p class="muted">Loading…</p>
+</main>
+<script src="/assets/ws-next.js"></script>
+</body>
+</html>

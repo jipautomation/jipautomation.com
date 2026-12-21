@@ -5,8 +5,11 @@
    Reads the project URL and publishable key from supabase/project.json.
 
    Usage:
-     node tools/backend-check.mjs <email> [--other-client <slug>]
+     node tools/backend-check.mjs <email> [--other-client <slug>] [--expect-locked]
    The password is prompted (or read from CHECK_PASS). It is never written anywhere.
+   If the user has an authenticator enrolled, the 6-digit code is prompted (or CHECK_TOTP).
+   --expect-locked: the user's profiles.locked is true, so sign-in must be refused with
+   the lock message and nothing else runs.
 
    What it proves, for the signed-in user:
      signed out   every table answers with zero rows, and a write is refused
@@ -16,6 +19,7 @@
      escalation   changing their own role is refused; creating a client is refused
      ticks        client role refused; builder and admin allowed for their client only
      --other-client <slug>  that client is invisible to a non-admin and visible to an admin
+     --expect-locked        a locked user is refused at sign-in (the access-token hook)
    Exit code 0 when every check passes, 1 otherwise. */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,9 +34,11 @@ const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || cfg.publishable_key;
 const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
 
 const args = process.argv.slice(2), opt = {};
-for (let i = args.length - 1; i >= 0; i--) if (args[i].startsWith("--")) { opt[args[i].slice(2)] = args[i + 1]; args.splice(i, 2); }
+const FLAGS = new Set(["expect-locked"]);
+for (let i = args.length - 1; i >= 0; i--) if (args[i].startsWith("--")) { const k = args[i].slice(2); if (FLAGS.has(k)) { opt[k] = true; args.splice(i, 1); } else { opt[k] = args[i + 1]; args.splice(i, 2); } }
 const email = args[0];
-if (!email || !email.includes("@")) { console.error("usage: node tools/backend-check.mjs <email> [--other-client <slug>]"); process.exit(2); }
+const expectLocked = "expect-locked" in opt;
+if (!email || !email.includes("@")) { console.error("usage: node tools/backend-check.mjs <email> [--other-client <slug>] [--expect-locked]"); process.exit(2); }
 
 let fails = 0;
 const pass = m => console.log("  PASS  " + m);
@@ -62,10 +68,25 @@ const rest = (table, q = "", o = {}) => api("/rest/v1/" + table + (q ? "?" + q :
 const refused = r => r.status === 401 || r.status === 403;
 const rows = r => (Array.isArray(r.json) ? r.json : []);
 
+const errText = r => (r.json && (r.json.msg || r.json.message || r.json.error_description || (r.json.error && r.json.error.message) || r.json.error)) || r.text;
+const claimsOf = tok => { try { return JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString()); } catch (e) { return {}; } };
 async function signIn(em, pw) {
   const r = await api("/auth/v1/token?grant_type=password", { method: "POST", body: { email: em, password: pw } });
-  if (!r.ok) throw new Error("sign-in failed (" + r.status + "): " + ((r.json && (r.json.msg || r.json.error_description || r.json.error)) || r.text));
+  if (!r.ok) { const e = new Error("sign-in failed (" + r.status + "): " + errText(r)); e.status = r.status; e.text = String(errText(r)); throw e; }
   return { token: r.json.access_token, userId: r.json.user && r.json.user.id };
+}
+/* If the user has a verified authenticator and the token is still aal1, run the challenge. */
+async function secondFactor(me) {
+  const u = await api("/auth/v1/user", { token: me.token });
+  const verified = ((u.json && u.json.factors) || []).filter(f => f.status === "verified" && f.factor_type === "totp");
+  if (!verified.length || (claimsOf(me.token).aal || "aal1") === "aal2") return me;
+  const code = await ask("6-digit code from the authenticator for " + email, "CHECK_TOTP");
+  const c = await api("/auth/v1/factors/" + verified[0].id + "/challenge", { method: "POST", token: me.token, body: {} });
+  if (!c.ok) throw new Error("challenge failed: " + errText(c));
+  const v = await api("/auth/v1/factors/" + verified[0].id + "/verify", { method: "POST", token: me.token, body: { challenge_id: c.json.id, code } });
+  if (!v.ok) throw new Error("verify failed: " + errText(v));
+  pass("second factor verified (token now " + (claimsOf(v.json.access_token).aal || "?") + ")");
+  return { token: v.json.access_token, userId: me.userId };
 }
 
 console.log("Project " + URL_);
@@ -84,16 +105,22 @@ for (const t of TABLES) {
 /* 2. Signed in */
 const pw = await ask("Password for " + email, "CHECK_PASS");
 let me;
-try { me = await signIn(email, pw); } catch (e) { console.error("\n" + e.message); process.exit(1); }
+if (expectLocked) {
+  console.log("\nLocked user " + email);
+  try { me = await signIn(email, pw); fail("sign-in succeeded although the user is locked: is the access-token hook enabled in Authentication > Hooks?"); await api("/auth/v1/logout", { method: "POST", token: me.token }).catch(() => { }); }
+  catch (e) { check(e.status >= 400 && e.status < 500 && /locked/i.test(e.text || ""), "sign-in refused with the lock message (" + e.message + ")"); }
+  console.log("\n" + (fails ? fails + " check(s) FAILED" : "All checks passed")); process.exit(fails ? 1 : 0);
+}
+try { me = await signIn(email, pw); me = await secondFactor(me); } catch (e) { console.error("\n" + e.message); process.exit(1); }
 const T = me.token;
-console.log("\nSigned in as " + email);
+console.log("\nSigned in as " + email + " (token " + (claimsOf(T).aal || "aal1") + (typeof claimsOf(T).user_role === "string" ? ", hook claim user_role=" + claimsOf(T).user_role : ", no hook claim: hook not enabled") + ")");
 
 const prof = await rest("profiles", "select=*", { token: T });
 const mine = rows(prof).find(p => p.user_id === me.userId);
 check(!!mine, "own profile row visible");
 if (!mine) { console.log("\nCannot continue without a profile row. Did the migration's trigger run, and did you run seed/0002?"); process.exit(1); }
 const role = mine.role, clientId = mine.client_id, admin = role === "admin";
-console.log("  role " + role + ", client " + (clientId || "(none)"));
+console.log("  role " + role + ", client " + (clientId || "(none)") + (mine.locked ? ", LOCKED" : ""));
 if (admin) check(rows(prof).length >= 1, "admin sees " + rows(prof).length + " profile rows");
 else check(rows(prof).length === 1, "non-admin sees exactly one profile row (" + rows(prof).length + ")");
 
