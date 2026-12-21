@@ -5,8 +5,8 @@ encrypted file per client to a managed backend that can serve several clients sa
 Backend: Supabase (Postgres, Auth, Data API, Realtime). Site stays static on GitHub Pages,
 no build step, no npm in the site.
 
-Status: Sessions 1 and 2 built (schema and separation; server-checked identity on a test
-page, workspace-next.html, not linked from the site). Sessions 3 to 6 to come.
+Status: Sessions 1 to 3 built (schema and separation; server-checked identity; the data
+path, all on a test page, workspace-next.html, not linked from the site). Sessions 4 to 6 to come.
 
 ## Target design, five parts
 
@@ -86,7 +86,8 @@ Test: the check script passes as a client, a builder and the admin, and the RLS 
 password sign-in, session in sessionStorage, sign-out, reset request and set-new-password,
 admin lock flag enforced by the access-token hook and by the helpers (a locked user gets no
 token and sees no rows), TOTP enrol and challenge, admin writes require the second factor
-once enrolled, admin lock/unlock panel, check script `--expect-locked`. Deferred: CAPTCHA,
+once enrolled, admin lock/unlock panel, check script `--expect-locked`. Session 3 added 0003 so admin reads
+are gated by the second factor as well. Deferred: CAPTCHA,
 custom SMTP, the sign-in audit function, lowering the rate limit. Original scope. Build: a new sign-in path in site.js behind a mode
 switch (email and password via the Auth API with plain fetch, no library), "Forgot password"
 and a recovery handler on workspace.html, sessionStorage so closing the tab signs out,
@@ -102,18 +103,53 @@ the admin cannot write without the second factor; the audit function lists the s
 By hand: SMTP details into Auth settings; Site URL and redirect URLs for live, preview and
 localhost; Turnstile keys; rate limit; enable the hook; enrol your authenticator.
 
-**Session 3. Data path.** Build: after sign-in, site.js fetches `client_data`, ticks and
-metrics, assembles the object the encrypted blob yields today, and hands it to hub.js.
-The Metrics page reads `metrics_daily` and the client settings (minutes per document,
-hourly rate, costs, go-live date) to compute hours returned, labour value, money protected
-and net value. Data: a third invented client in the dev project, "Legacy-shaped", whose
-`client_data` has every section, key and node kind the real Legacy hub has (map, lifecycle,
-workflows, data model, glossary, people, checklist phases, inputs needed, gotchas, build
-notes) with made-up names and numbers, built by a small generator script so the shape is
-exact without copying any real content. Test: on preview, the Legacy-shaped client's
-Dashboard, Metrics and every hub page render from the database with no missing section or
-console error; the Demo user sees only Demo. By hand: nothing. No real Legacy data enters
-the dev project at any session; the real load happens at switch-over, in the live project.
+**Session 3. Data path. Built.** Files: `supabase/migrations/0003_admin_reads_mfa.sql`,
+`supabase/seed/hubs/northwind.json` and `demo.json` (invented hub content), `supabase/seed/0004_test_hubs.sql`
+(generated from them), `tools/hub-trim.mjs`, `tools/hub-to-sql.mjs`, `assets/ws-next-views.js`,
+and the reworked `workspace-next.html` + `assets/ws-next.js`. `assets/hub.js` is loaded as it is.
+
+Storage decision: one `client_data` row per client holds the whole hub document (`model`,
+`checklist`, `docs`) as JSONB, plus `seed_version`, because that is exactly the object the
+live `hub.js` consumes and the existing row-level security already scopes it by client. Ticks
+are not inside it: `checklist_ticks` rows override the import's `done` list at load time
+(`done = true` adds an item, `done = false` removes one), so an un-tick made after an import
+survives the next import.
+
+Fix carried in 0003: `app.is_admin()` now also requires `app.mfa_ok()`, so once the admin has
+an authenticator every admin *read* needs an aal2 token, not only writes. A password-only
+admin token sees its own profile row and nothing else. `tools/backend-check.mjs --expect-mfa-gate`
+proves it.
+
+What the test page does after sign-in: reads the profile, the client rows the policies allow
+(one for a client or builder, all for the admin), then for the chosen client `client_data`,
+`checklist_ticks` and `metrics_daily`, builds the hub object, hands it to `hub.js`, and renders
+the same sidebar and pages as the live Workspace. Dashboard and Metrics are in
+`assets/ws-next-views.js`: the live layout, with the numbers computed from `metrics_daily` and
+the client's settings row (hours returned, labour value, money protected, net value, payback,
+return, field accuracy, exceptions by type, four bar charts, a working period filter). The
+admin has a "Viewing" picker in the top bar; the pick is kept for the tab. Builder pages
+(Checklist, Gotchas, Build notes) show for the builder and admin roles only. The identity
+panels from Session 2 (row counts, two-factor, user lock) moved to the Settings page.
+
+Import tool: `node tools/hub-to-sql.mjs <slug> <hub.json> [--out file] [--seed v]` takes the
+output of `tools/hub-compose.mjs` (or a saved Build Hub page), applies the same private-section
+trims through `tools/hub-trim.mjs` (journey, deal documents and sources removed, document
+archive emptied, asks section retitled), and writes a re-runnable SQL file that upserts the
+client's `client_data` row. The default output folder, `supabase/import/`, is ignored by git so
+a real file is never committed by accident. Session 5's "Import hub file" action reuses
+`tools/hub-trim.mjs` in the browser.
+
+Known limit, to settle at Session 6: `hub.js` still carries Legacy wording in a few page
+headings (the Deal Lifecycle intro, "Ken's" in People and Glossary, WF-08/WF-09/WF-00 in the
+Workflows intro) and a mailto to the old mailbox on the Inputs Needed page. The live copy
+cannot change before switch-over; the replacement reads those strings from `model.meta`.
+
+Data: no real Legacy content in the dev project or in any seed file. The invented client
+"Northwind Cooperage" has every section, key and node kind the real hub has; "Demo Co" is a
+smaller second client. Test: the browser test signs in as the client, builder, demo and admin
+users against a mock of the Auth and Data APIs and checks every page, the numbers, the tick
+merge, the client picker and the aal1 gate (55 checks). By hand: run 0003 and 0004 in the
+SQL editor. The real load happens at switch-over, in the live project.
 
 **Session 4. Shared ticks and n8n writes.** Build: a store mode in hub.js that upserts a
 `checklist_ticks` row on change and subscribes to Realtime for the client's rows; a migration
@@ -130,8 +166,8 @@ an **Import hub file** action: pick a JSON file (the composed plain hub file, or
 Build Hub page) and replace that client's `client_data`. The import applies the same trims
 `tools/hub-compose.mjs` applies today (journey, deal documents and sources from the client
 removed, document archive emptied, asks section retitled), stamps `seed_version`, and shows
-a summary before writing. The trimming logic moves to a small shared module used by both
-the tool and the page. Test: edit the next gate, reload the client Workspace, see it with
+a summary before writing. The trimming logic is already in `tools/hub-trim.mjs`, shared by
+`tools/hub-to-sql.mjs` and, from this session, the page. Test: edit the next gate, reload the client Workspace, see it with
 no deploy; import a file and see the new release; a client user gets nothing on the admin
 route and every write is refused. By hand: none.
 

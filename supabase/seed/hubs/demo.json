@@ -1,0 +1,45 @@
+{
+  "seed_version": "2026-12-15-r0.2-test",
+  "model": {
+    "meta": { "org": "Demo Co · Invoice capture (test data)", "name": "Build Hub", "release": "R0.2", "updated": "Dec 15, 2026", "phase": "Phase 2 — Capture", "phase_progress_note": "Supplier invoices are being read; approval is next.", "client_short": "Demo" },
+    "mission": { "headline": "Supplier invoices read once and approved by a person.", "body": "Demo Co keys supplier invoices by hand. The build reads them and asks a person to approve.", "principles": [["Read once", "One extraction per invoice."], ["Approve, then write", "One writer, after approval."]] },
+    "status": { "now": { "title": "Invoice extraction reads header fields", "detail": "WF-03 reads supplier, date and total on 18 of 20 test invoices." }, "next": { "title": "Build the review form", "detail": "WF-06 shows the proposal beside the PDF." }, "waiting_ken": ["Send ten more sample invoices"], "waiting_you": ["Build WF-06"], "changes": [["Dec 15", "WF-03 passed the 20-invoice test."], ["Dec 8", "Phase 2 opened."]] },
+    "nodes": [
+      { "id": "src_email", "kind": "source", "col": 0, "label": "Invoices inbox", "sub": "ap@ mailbox", "desc": "Suppliers email invoices as PDFs.", "status": "live" },
+      { "id": "WF-00", "kind": "workflow", "col": 1, "label": "WF-00 Error catcher", "sub": "Catches failed runs", "desc": "Writes every failure to audit_log.", "status": "done" },
+      { "id": "WF-01", "kind": "workflow", "col": 1, "label": "WF-01 Intake", "sub": "Mailbox → document_intake", "desc": "One row per invoice.", "status": "done" },
+      { "id": "WF-02", "kind": "workflow", "col": 1, "label": "WF-02 Route", "sub": "The front door", "desc": "Starts the extractor for each new document.", "status": "done" },
+      { "id": "WF-03", "kind": "workflow", "col": 1, "label": "WF-03 Extract invoice", "sub": "PDF → proposal", "desc": "Reads header fields into review_queue.", "status": "next" },
+      { "id": "WF-06", "kind": "workflow", "col": 1, "label": "WF-06 Review gate", "sub": "Approve or reject", "desc": "The form a person approves in.", "status": "planned" },
+      { "id": "document_intake", "kind": "table", "col": 2, "label": "document_intake", "sub": "One row per invoice", "desc": "File, sender, received time, state.", "status": "live" },
+      { "id": "review_queue", "kind": "table", "col": 2, "label": "review_queue", "sub": "Proposals", "desc": "Proposed fields and the decision.", "status": "seeded" },
+      { "id": "audit_log", "kind": "table", "col": 2, "label": "audit_log", "sub": "Errors and writes", "desc": "Every failed run.", "status": "live" },
+      { "id": "out_digest", "kind": "output", "col": 3, "label": "Daily digest", "sub": "Email", "desc": "Yesterday's counts.", "status": "planned" },
+      { "id": "p_sam", "kind": "person", "col": 4, "label": "Sam Reyes", "sub": "Accounts payable", "desc": "Approves invoices.", "status": "person" }
+    ],
+    "edges": [
+      { "from": "src_email", "to": "WF-01", "type": "triggers" }, { "from": "WF-01", "to": "document_intake", "type": "writes" }, { "from": "WF-01", "to": "WF-02", "type": "calls" }, { "from": "WF-02", "to": "WF-03", "type": "calls" }, { "from": "WF-03", "to": "review_queue", "type": "writes" }, { "from": "WF-06", "to": "review_queue", "type": "reads" }, { "from": "WF-06", "to": "p_sam", "type": "sends" }, { "from": "WF-01", "to": "WF-00", "type": "error" }, { "from": "WF-03", "to": "WF-00", "type": "error" }, { "from": "WF-00", "to": "audit_log", "type": "writes" }
+    ],
+    "lenses": [{ "id": "all", "label": "Everything", "types": ["writes", "reads", "calls", "triggers", "error", "produces", "sends", "flow", "feeds", "maintains"], "kinds": ["source", "workflow", "table", "output", "person"] }, { "id": "data", "label": "Data only", "types": ["writes", "reads"], "kinds": ["workflow", "table"] }],
+    "traces": { "sales_order": { "label": "An invoice", "path": ["src_email", "WF-01", "WF-02", "WF-03", "review_queue", "WF-06"] } },
+    "lifecycle": [{ "code": "RECV", "stage": "Received", "who": "Sam", "note": "The invoice arrives by email.", "docs": ["Invoice"], "wf": "WF-01" }, { "code": "APPR", "stage": "Approved", "who": "Sam", "note": "A person approves the proposal.", "docs": [], "wf": "WF-06" }, { "code": "PAID", "stage": "Paid", "who": "Sam", "note": "Paid in the accounting system.", "docs": ["Remittance"], "wf": "—" }],
+    "workflow_details": { "WF-00": { "phase": "Phase 1", "shape": ["Error trigger", "Airtable: audit_log"], "gotchas": [], "next": "Nothing planned." }, "WF-01": { "phase": "Phase 1", "shape": ["IMAP trigger", "Store file", "Airtable: document_intake", "Call WF-02"], "gotchas": [], "next": "Nothing planned." }, "WF-02": { "phase": "Phase 1", "shape": ["Webhook", "Call WF-03"], "gotchas": [], "next": "Nothing planned." }, "WF-03": { "phase": "Phase 2", "shape": ["Webhook", "PDF → text", "Extract header", "|", "Airtable: review_queue"], "gotchas": ["Two suppliers print the total above the line table."], "next": "Line items." }, "WF-06": { "phase": "Phase 2", "shape": [], "gotchas": [], "next": "Design the form." } },
+    "tables": { "document_intake": { "status": "live · 6 fields", "written_by": "WF-01", "fields": [["doc_id", "Autonumber", "Primary"], ["file", "Attachment", ""], ["sender", "Email", ""], ["received_at", "Date/time", ""], ["state", "Single select", "received · proposed · approved"], ["review", "Link → review_queue", ""]] }, "review_queue": { "status": "seeded · 5 fields", "written_by": "WF-03", "fields": [["review_id", "Autonumber", "Primary"], ["document", "Link → document_intake", ""], ["proposed_json", "Long text", ""], ["decision", "Single select", "approved · rejected"], ["decided_at", "Date/time", ""]] }, "audit_log": { "status": "live · 4 fields", "written_by": "WF-00", "fields": [["log_id", "Autonumber", "Primary"], ["at", "Date/time", ""], ["workflow", "Single line text", ""], ["detail", "Long text", ""]] } },
+    "people": [{ "name": "Sam Reyes", "title": "Accounts payable", "role": "Approves invoices.", "gates": "Invoice approval", "confirmed": true }, { "name": "Threaded Automation", "title": "Builder", "role": "Builds and runs the workflows.", "gates": "All, until handover", "confirmed": true }],
+    "roles": [{ "role": "Invoice reviewer", "does": "Approves proposals", "gates": "WF-06", "who": "Sam" }],
+    "glossary": [{ "term": "Proposal", "src": "Build", "def": "The fields read from an invoice before approval." }, { "term": "Review gate", "src": "Build", "def": "The approval form (WF-06)." }],
+    "gotchas": [{ "tag": "data-shape", "text": "Two suppliers print the total above the line table; the extractor must not assume the total is last." }],
+    "ken_tracker": { "urgency": { "now": "Blocks this week", "soon": "Within two weeks", "later": "Before Phase 3" }, "groups": [{ "title": "Samples", "why": "More invoices make the test meaningful.", "items": [{ "id": "k1", "item": "Send ten more sample invoices", "urgency": "now", "who": "Sam", "unblocks": "WF-03 test", "since": "Dec 12" }] }], "cleared": [{ "date": "Dec 1", "item": "Mailbox access" }], "state": { "items": {} } },
+    "docs": [{}, {}]
+  },
+  "checklist": {
+    "phases": { "2": { "title": "Phase 2 — Capture", "lede": "Read invoices into proposals and approve them." } },
+    "sections": [
+      { "step": "2.1", "title": "Intake", "phase": 2, "status": "done", "statusLabel": "done", "items": [{ "id": "p2-01", "label": "Mailbox polling" }, { "id": "p2-02", "label": "One row per invoice" }] },
+      { "step": "2.2", "title": "Extraction and review", "phase": 2, "status": "next", "statusLabel": "in progress", "items": [{ "id": "p2-03", "label": "Header fields read" }, { "id": "p2-04", "label": "20-invoice test passed" }, { "id": "p2-05", "label": "Review form built", "tag": "you" }] },
+      { "step": "ASK", "title": "Inputs needed from Demo", "phase": 2, "ken": true, "items": [{ "id": "p2-06", "label": "Ten more sample invoices", "tag": "ken" }] }
+    ],
+    "done": ["p2-01", "p2-02", "p2-03"]
+  },
+  "docs": {}
+}

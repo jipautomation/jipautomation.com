@@ -10,6 +10,9 @@
    If the user has an authenticator enrolled, the 6-digit code is prompted (or CHECK_TOTP).
    --expect-locked: the user's profiles.locked is true, so sign-in must be refused with
    the lock message and nothing else runs.
+   --expect-mfa-gate: an admin with an authenticator enrolled, signed in with the password
+   only (the challenge is skipped): must see nothing but their own profile row and be
+   refused every write, proving a stolen password alone reads no client data.
 
    What it proves, for the signed-in user:
      signed out   every table answers with zero rows, and a write is refused
@@ -20,6 +23,7 @@
      ticks        client role refused; builder and admin allowed for their client only
      --other-client <slug>  that client is invisible to a non-admin and visible to an admin
      --expect-locked        a locked user is refused at sign-in (the access-token hook)
+     --expect-mfa-gate      an enrolled admin at aal1 sees zero rows (reads need the second factor)
    Exit code 0 when every check passes, 1 otherwise. */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -34,10 +38,10 @@ const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || cfg.publishable_key;
 const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
 
 const args = process.argv.slice(2), opt = {};
-const FLAGS = new Set(["expect-locked"]);
+const FLAGS = new Set(["expect-locked", "expect-mfa-gate"]);
 for (let i = args.length - 1; i >= 0; i--) if (args[i].startsWith("--")) { const k = args[i].slice(2); if (FLAGS.has(k)) { opt[k] = true; args.splice(i, 1); } else { opt[k] = args[i + 1]; args.splice(i, 2); } }
 const email = args[0];
-const expectLocked = "expect-locked" in opt;
+const expectLocked = "expect-locked" in opt, expectMfaGate = "expect-mfa-gate" in opt;
 if (!email || !email.includes("@")) { console.error("usage: node tools/backend-check.mjs <email> [--other-client <slug>] [--expect-locked]"); process.exit(2); }
 
 let fails = 0;
@@ -109,6 +113,23 @@ if (expectLocked) {
   console.log("\nLocked user " + email);
   try { me = await signIn(email, pw); fail("sign-in succeeded although the user is locked: is the access-token hook enabled in Authentication > Hooks?"); await api("/auth/v1/logout", { method: "POST", token: me.token }).catch(() => { }); }
   catch (e) { check(e.status >= 400 && e.status < 500 && /locked/i.test(e.text || ""), "sign-in refused with the lock message (" + e.message + ")"); }
+  console.log("\n" + (fails ? fails + " check(s) FAILED" : "All checks passed")); process.exit(fails ? 1 : 0);
+}
+if (expectMfaGate) {
+  console.log("\nEnrolled admin, password only (no second factor) " + email);
+  try { me = await signIn(email, pw); } catch (e) { console.error("\n" + e.message); process.exit(1); }
+  const u = await api("/auth/v1/user", { token: me.token });
+  const verified = ((u.json && u.json.factors) || []).filter(f => f.status === "verified");
+  check(verified.length > 0, "user has a verified authenticator (" + verified.length + ")");
+  check((claimsOf(me.token).aal || "aal1") === "aal1", "token is aal1");
+  const prof = rows(await rest("profiles", "select=*", { token: me.token }));
+  check(prof.length === 1 && prof[0].user_id === me.userId && prof[0].role === "admin", "sees only own profile row, role admin (" + prof.length + " rows)");
+  for (const t of ["clients", "client_data", "metrics_daily", "checklist_ticks"]) { const r = await rest(t, "select=*&limit=5", { token: me.token }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status)); }
+  const ins = await rest("clients", "", { method: "POST", token: me.token, body: { slug: "probe-" + randomUUID().slice(0, 8), name: "probe" }, prefer: "return=representation" });
+  check(refused(ins), "creating a client refused at aal1 (HTTP " + ins.status + ")");
+  const up = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: me.token, body: { display_name: "probe" }, prefer: "return=representation" });
+  check(refused(up) || rows(up).length === 0, "editing a profile refused at aal1 (HTTP " + up.status + ")");
+  await api("/auth/v1/logout", { method: "POST", token: me.token }).catch(() => { });
   console.log("\n" + (fails ? fails + " check(s) FAILED" : "All checks passed")); process.exit(fails ? 1 : 0);
 }
 try { me = await signIn(email, pw); me = await secondFactor(me); } catch (e) { console.error("\n" + e.message); process.exit(1); }

@@ -1,21 +1,36 @@
-/* Workspace (next): server-checked sign-in against Supabase Auth, plain fetch, no library.
-   Loaded only by workspace-next.html (a test page). The live site does not load this file.
+/* Workspace (next): the database-backed Workspace on a test page, plain fetch, no library.
+   Loaded only by workspace-next.html. The live site does not load this file.
 
-   Flow: sign in with email + password -> (second factor if enrolled) -> dashboard that shows the
-   profile row, the token's claims and the row counts the user can see. Also: forgot password,
-   set a new password from the email link, two-factor enrolment for admins, admin lock/unlock.
-   Session (tokens) lives in sessionStorage, so closing the tab signs out. */
+   Session 2: sign in with email + password against Supabase Auth (second factor if enrolled),
+   forgot password, set a new password from the email link, two-factor enrolment for admins,
+   admin lock/unlock. Session (tokens) lives in sessionStorage, so closing the tab signs out.
+   Session 3: after sign-in the signed-in client's hub content, ticks, daily metrics and
+   settings are read from the database and rendered with the live site's hub.js (unmodified)
+   and assets/ws-next-views.js (Dashboard, Metrics). An admin picks which client to view. */
 (function () {
   "use strict";
   const CFG = Object.assign({
     url: "https://pubdptxwqkffvmptmtmk.supabase.co",
     key: "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy"
   }, window.WS_NEXT_CONFIG || {});
-  const SESSION = "ws-next-session";
+  const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client";
   const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
-  const app = document.getElementById("app");
+  const WS_PAGES = { dashboard: "Dashboard", metrics: "Metrics", support: "Support", settings: "Settings" };
+  const BUILDER_PAGES = { home: 1, checklist: 1, gotchas: 1 };
+  const root = document.documentElement, app = document.getElementById("app"), dash = document.getElementById("dash");
+  const $ = (s, c) => (c || document).querySelector(s), $$ = (s, c) => [...(c || document).querySelectorAll(s)];
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let session = null, refreshTimer = null;
+  /* Signed-in state (Session 3). */
+  let me = null;            /* { user, profile, role, clients[] } */
+  let cur = null;           /* { client, hub, ticks, metrics, state } for the client being viewed */
+  let hubState = "none", metricsPeriod = "all", lastHubClient = null;
+
+  /* ---------- appearance (same behaviour as the live site) ---------- */
+  function applyTheme(t) { if (t === "system") root.removeAttribute("data-theme"); else root.dataset.theme = t; $$("[data-theme-pick]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.themePick === t))); try { localStorage.setItem("jip-theme", t); } catch (e) { } }
+  const currentTheme = () => root.dataset.theme || "system";
+  const effectiveDark = () => { const t = currentTheme(); return t === "dark" ? true : t === "light" ? false : matchMedia("(prefers-color-scheme: dark)").matches; };
+  $("#themeBtn").addEventListener("click", () => applyTheme(effectiveDark() ? "light" : "dark"));
 
   /* ---------- session ---------- */
   function load() { try { session = JSON.parse(sessionStorage.getItem(SESSION) || "null"); } catch (e) { session = null; } return session; }
@@ -40,6 +55,7 @@
   }
   const auth = (p, o) => call("/auth/v1" + p, o);
   const rest = (t, q, o) => call("/rest/v1/" + t + (q ? "?" + q : ""), o);
+  const rows = r => (Array.isArray(r.json) ? r.json : []);
 
   async function signIn(email, password) {
     const r = await auth("/token?grant_type=password", { method: "POST", body: { email, password }, token: CFG.key });
@@ -54,39 +70,40 @@
   }
   async function signOut(msg) {
     if (session) { try { await auth("/logout", { method: "POST", body: {} }); } catch (e) { } }
-    save(null); render(msg ? { notice: msg } : null);
+    save(null); unmount(); render(msg ? { notice: msg } : null);
   }
   async function getUser() { const r = await auth("/user"); if (!r.ok) throw new Error(errMsg(r)); return r.json; }
 
-  /* ---------- views ---------- */
+  /* ---------- sign-in views (in #app) ---------- */
   function shell(title, inner, note) {
-    return '<div class="ws-signin"><form class="signin" id="f" novalidate><span class="tag">Client workspace · next</span><h2>' + esc(title) + '</h2>' + inner
+    return '<div class="ws-signin"><form class="signin" id="f" novalidate><span class="tag">Client workspace · next</span><h2>' + esc(title) + "</h2>" + inner
       + '<p class="err" id="err" role="alert" hidden></p>' + (note || "") + "</form></div>";
   }
-  function showErr(m) { const e = document.getElementById("err"); if (e) { e.textContent = m; e.hidden = false; } }
+  function showErr(m) { const e = $("#err"); if (e) { e.textContent = m; e.hidden = false; } }
+  function showApp(html) { dash.hidden = true; app.hidden = false; app.innerHTML = html; }
 
   function viewSignIn(opts) {
-    app.innerHTML = shell("Sign in", (opts && opts.notice ? '<p class="note ok">' + esc(opts.notice) + "</p>" : "")
+    showApp(shell("Sign in", (opts && opts.notice ? '<p class="note ok">' + esc(opts.notice) + "</p>" : "")
       + '<label>Email<input name="email" type="email" autocomplete="username" required></label>'
       + '<label>Password<input name="password" type="password" autocomplete="current-password" required></label>'
       + '<button class="btn primary" type="submit">Sign in</button>'
-      + '<p class="note"><a href="#forgot" id="forgot">Forgot your password?</a></p>');
+      + '<p class="note"><a href="#forgot" id="forgot">Forgot your password?</a></p>'));
     if (opts && opts.error) showErr(opts.error);
-    const f = document.getElementById("f");
+    const f = $("#f");
     f.addEventListener("submit", async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; b.textContent = "Checking…";
       try { await signIn(f.email.value.trim().toLowerCase(), f.password.value); await render(); }
       catch (x) { showErr(x.message); b.disabled = false; b.textContent = "Sign in"; f.password.value = ""; }
     });
-    document.getElementById("forgot").addEventListener("click", e => { e.preventDefault(); viewForgot(); });
+    $("#forgot").addEventListener("click", e => { e.preventDefault(); viewForgot(); });
   }
 
   function viewForgot() {
-    app.innerHTML = shell("Reset your password", '<p>Enter your email. If it has an account, a link to set a new password is sent to it.</p>'
+    showApp(shell("Reset your password", "<p>Enter your email. If it has an account, a link to set a new password is sent to it.</p>"
       + '<label>Email<input name="email" type="email" autocomplete="username" required></label>'
       + '<button class="btn primary" type="submit">Send the link</button>'
-      + '<p class="note"><a href="#signin" id="back">Back to sign in</a></p>');
-    const f = document.getElementById("f");
+      + '<p class="note"><a href="#signin" id="back">Back to sign in</a></p>'));
+    const f = $("#f");
     f.addEventListener("submit", async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true;
       const redirect = location.origin + location.pathname;
@@ -94,15 +111,15 @@
       if (r.ok) viewSignIn({ notice: "If that address has an account, the link is on its way. It lands back on this page." });
       else { showErr(errMsg(r)); b.disabled = false; }
     });
-    document.getElementById("back").addEventListener("click", e => { e.preventDefault(); viewSignIn(); });
+    $("#back").addEventListener("click", e => { e.preventDefault(); viewSignIn(); });
   }
 
   function viewSetPassword() {
-    app.innerHTML = shell("Set a new password", '<p>Choose a new password of at least 12 characters.</p>'
+    showApp(shell("Set a new password", "<p>Choose a new password of at least 12 characters.</p>"
       + '<label>New password<input name="p1" type="password" autocomplete="new-password" minlength="12" required></label>'
       + '<label>Again<input name="p2" type="password" autocomplete="new-password" minlength="12" required></label>'
-      + '<button class="btn primary" type="submit">Save password</button>');
-    const f = document.getElementById("f");
+      + '<button class="btn primary" type="submit">Save password</button>'));
+    const f = $("#f");
     f.addEventListener("submit", async e => {
       e.preventDefault();
       if (f.p1.value.length < 12) return showErr("At least 12 characters.");
@@ -113,18 +130,18 @@
     });
   }
 
-  async function viewChallenge(factor) {
-    app.innerHTML = shell("Second factor", '<p>Enter the 6-digit code from your authenticator app.</p>'
+  function viewChallenge(factor) {
+    showApp(shell("Second factor", "<p>Enter the 6-digit code from your authenticator app.</p>"
       + '<label>Code<input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>'
       + '<button class="btn primary" type="submit">Verify</button>'
-      + '<p class="note"><a href="#signout" id="out">Sign out</a></p>');
-    const f = document.getElementById("f");
+      + '<p class="note"><a href="#signout" id="out">Sign out</a></p>'));
+    const f = $("#f");
     f.addEventListener("submit", async e => {
       e.preventDefault();
       try { await verifyFactor(factor.id, f.code.value.trim()); await render(); }
       catch (x) { showErr(x.message); f.code.value = ""; }
     });
-    document.getElementById("out").addEventListener("click", e => { e.preventDefault(); signOut(); });
+    $("#out").addEventListener("click", e => { e.preventDefault(); signOut(); });
   }
 
   async function verifyFactor(factorId, code) {
@@ -135,44 +152,163 @@
     save(fromTokenResponse(v.json));
   }
 
-  async function viewDashboard(user) {
-    const cl = claims();
-    const profR = await rest("profiles", "select=*&user_id=eq." + user.id);
-    const prof = (profR.json || [])[0];
-    if (!prof) { app.innerHTML = '<div class="panel"><p>No profile row is visible for this user. Was seed 0002 run?</p><p><button class="btn sm" id="out">Sign out</button></p></div>'; document.getElementById("out").onclick = () => signOut(); return; }
-    let clientName = "—";
-    if (prof.client_id) { const c = await rest("clients", "select=name&id=eq." + prof.client_id); clientName = ((c.json || [])[0] || {}).name || "(not visible)"; }
-    const counts = {};
-    for (const t of TABLES) { const r = await rest(t, "select=" + (t === "profiles" ? "user_id" : t === "clients" ? "id" : "client_id"), { headers: { Prefer: "count=exact" } }); counts[t] = r.ok ? ((r.headers.get("content-range") || "").split("/")[1] || (r.json || []).length) : "error " + r.status; }
-    const verified = (user.factors || []).filter(f => f.status === "verified");
-    const hookOn = typeof cl.user_role === "string";
-    let h = '<div class="panel"><div class="ph"><h4>Signed in</h4><span class="pill run">' + esc(prof.role) + "</span></div><div class=\"kv\">"
-      + '<div class="r"><span>Email</span><b>' + esc(user.email) + "</b></div>"
-      + '<div class="r"><span>Role (profile row)</span><b>' + esc(prof.role) + "</b></div>"
-      + '<div class="r"><span>Client (profile row)</span><b>' + esc(clientName) + "</b></div>"
-      + '<div class="r"><span>Role (token claim)</span><b>' + (hookOn ? esc(cl.user_role) : '<span class="warn">missing: the access-token hook is not enabled</span>') + "</b></div>"
-      + '<div class="r"><span>Locked</span><b>' + (prof.locked ? '<span class="warn">yes</span>' : "no") + "</b></div>"
-      + '<div class="r" style="border:0"><span>Assurance level</span><b>' + esc(cl.aal || "aal1") + (verified.length ? " · authenticator enrolled" : " · no authenticator") + "</b></div></div>"
-      + '<div class="actions"><button class="btn sm" id="out">Sign out</button><button class="btn sm" id="reload">Refresh counts</button></div></div>';
-    h += '<div class="next-grid"><div class="panel"><div class="ph"><h4>Rows this user can see</h4></div><table><tr><th>Table</th><th style="text-align:right">Rows</th></tr>'
-      + TABLES.map(t => "<tr><td>" + t + '</td><td class="num">' + esc(counts[t]) + "</td></tr>").join("") + "</table><p class=\"note muted\">Counted by the Data API under this user's token. Anyone signed out sees 0 everywhere.</p></div>";
-    if (prof.role === "admin") {
-      h += '<div class="panel" id="mfa"><div class="ph"><h4>Two-factor (authenticator app)</h4><span class="pill ' + (verified.length ? "run" : "planned") + '">' + (verified.length ? "On" : "Off") + "</span></div>"
-        + (verified.length
-          ? '<p>Enrolled on ' + esc(new Date(verified[0].created_at || Date.now()).toLocaleDateString()) + '. Every sign-in now asks for a code, and admin writes need it.</p><div class="actions"><button class="btn sm" id="unenrol">Remove authenticator</button></div>'
-          : '<p>Admin writes will require a code once you enrol.</p><div class="actions"><button class="btn sm primary" id="enrol">Enrol an authenticator</button></div>')
-        + '<div id="mfa-body"></div><p class="err" id="mfa-err" hidden></p></div>';
-      const users = await rest("profiles", "select=user_id,display_name,role,locked,client_id&order=display_name");
-      h += '<div class="panel" id="users"><div class="ph"><h4>Users (admin)</h4></div><table><tr><th>User</th><th>Role</th><th>Locked</th><th></th></tr>'
-        + (users.json || []).map(u => "<tr><td>" + esc(u.display_name || u.user_id.slice(0, 8)) + "</td><td>" + esc(u.role) + "</td><td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + '</td><td><button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button></td></tr>").join("")
-        + '</table><p class="err" id="users-err" hidden></p><p class="note muted">Lock is enforced in the database: a locked user gets no new token and sees no rows.</p></div>';
+  /* ---------- the workspace (in #dash) ---------- */
+  function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("failed " + src)); document.head.appendChild(s); }); }
+  function closeMenu() { const sd = $("#side"), b = $("#menuBtn"); if (sd) sd.classList.remove("open"); if (b) b.setAttribute("aria-expanded", "false"); const sc = $(".scrim"); if (sc) sc.remove(); }
+  function openMenu() { const sd = $("#side"), b = $("#menuBtn"); if (!sd) return; sd.classList.add("open"); if (b) b.setAttribute("aria-expanded", "true"); const sc = document.createElement("div"); sc.className = "scrim"; sc.addEventListener("click", closeMenu); document.body.appendChild(sc); }
+  function parseRoute() { const h = (location.hash || "").replace(/^#\/?/, ""); return h.split(/[/?]/)[0] || ""; }
+  function setActive(page) { $$("#dashUi .side a[data-page]").forEach(a => a.classList.toggle("is-active", a.dataset.page === page)); }
+  const isBuilder = () => !!me && (me.role === "admin" || me.role === "builder");
+  const hubReady = () => !!(cur && window.JipHub && JipHub.ready() && hubState === "ready");
+  function refreshCounts() { if (!hubReady()) return; const c = JipHub.counts(); $$("#dashUi [data-count]").forEach(el => { const v = c[el.dataset.count]; el.textContent = v == null ? "" : String(v); }); }
+  const roleName = r => ({ admin: "Admin", builder: "Builder", client: "Client" })[r] || r;
+  const initialsOf = p => (p.initials || (p.display_name || "?").split(/\s+/).map(w => w[0]).join("").slice(0, 2)).toUpperCase();
+
+  function fillUser(el) {
+    const p = me.profile, cl = claims();
+    $$("[data-ws-name]", el).forEach(x => x.textContent = p.display_name || me.user.email);
+    $$("[data-ws-initials]", el).forEach(x => x.textContent = initialsOf(p));
+    $$("[data-ws-role]", el).forEach(x => { x.textContent = roleName(me.role); x.hidden = me.role === "client"; });
+    $$("[data-ws-rolename]", el).forEach(x => x.textContent = roleName(me.role));
+    $$("[data-ws-email]", el).forEach(x => x.textContent = me.user.email);
+    $$("[data-ws-client]", el).forEach(x => x.textContent = cur && cur.client ? cur.client.name : "—");
+    $$("[data-ws-claim]", el).forEach(x => x.innerHTML = typeof cl.user_role === "string" ? esc(cl.user_role) : '<span class="warn">missing: the access-token hook is not enabled</span>');
+    $$("[data-ws-locked]", el).forEach(x => x.innerHTML = p.locked ? '<span class="warn">yes</span>' : "no");
+    const verified = (me.user.factors || []).filter(f => f.status === "verified");
+    $$("[data-ws-aal]", el).forEach(x => x.textContent = (cl.aal || "aal1") + (verified.length ? " · authenticator enrolled" : " · no authenticator"));
+    $$("[data-theme-pick]", el).forEach(b => { b.setAttribute("aria-pressed", String(b.dataset.themePick === currentTheme())); b.addEventListener("click", () => applyTheme(b.dataset.themePick)); });
+    $$("[data-signout]", el).forEach(b => b.addEventListener("click", e => { e.preventDefault(); signOut(); }));
+    const mb = $("#menuBtn", el); if (mb) mb.addEventListener("click", () => { $("#side").classList.contains("open") ? closeMenu() : openMenu(); });
+  }
+
+  /* Reads everything the Workspace shows for one client. Every query is scoped by the
+     policies: a client user gets rows for its own client only, whatever id is asked for. */
+  async function fetchClientBundle(client) {
+    const q = "client_id=eq." + client.id;
+    const [cd, ticks, metrics] = await Promise.all([
+      rest("client_data", "select=seed_version,data,imported_at&" + q),
+      rest("checklist_ticks", "select=item_id,done&" + q),
+      rest("metrics_daily", "select=*&" + q + "&order=day.asc")
+    ]);
+    const data = rows(cd)[0];
+    let hub = null;
+    if (data && data.data && data.data.model && data.data.checklist) {
+      const d = data.data;
+      /* Ticks: the import's done list is the starting point; rows in checklist_ticks override it
+         (done=true adds, done=false removes), so an un-tick made after the import is kept. */
+      const done = new Set(d.checklist.done || []);
+      rows(ticks).forEach(t => { if (t.done) done.add(t.item_id); else done.delete(t.item_id); });
+      hub = { seed_version: data.seed_version || "", model: d.model, checklist: Object.assign({}, d.checklist, { done: [...done] }), docs: d.docs || {} };
     }
-    h += "</div>";
-    app.innerHTML = h;
-    document.getElementById("out").onclick = () => signOut();
-    document.getElementById("reload").onclick = () => render();
-    const mfaErr = m => { const e = document.getElementById("mfa-err"); if (e) { e.textContent = m; e.hidden = !m; } };
-    const enrol = document.getElementById("enrol");
+    return { client, hub, ticks: rows(ticks), metrics: rows(metrics), imported_at: data && data.imported_at };
+  }
+
+  async function mountClient(client) {
+    cur = { client, hub: null, ticks: [], metrics: [] }; hubState = "loading";
+    $$("[data-ws-client]", dash).forEach(x => x.textContent = client.name);
+    if (window.JipHub && JipHub.reset) JipHub.reset();
+    wsRoute();
+    try {
+      const b = await fetchClientBundle(client);
+      cur = b;
+      if (b.hub) {
+        if (!window.JipHub) await loadScript("/assets/hub.js");
+        /* hub.js keeps ticks and notes in localStorage per origin, not per client: clear them when
+           the client being viewed changes, so one client's local ticks never show on another. */
+        if (lastHubClient && lastHubClient !== client.id) { try { ["hub.seed", "hub.checklist", "hub.ken", "hub.notes"].forEach(k => localStorage.removeItem(k)); } catch (e) { } }
+        lastHubClient = client.id;
+        JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => refreshCounts() });
+        hubState = "ready"; refreshCounts();
+      } else { hubState = "none"; $$(".side .cnt", dash).forEach(el => el.textContent = ""); }
+    } catch (e) { hubState = "error"; console.error(e); }
+    wsRoute();
+  }
+
+  async function mountWorkspace(user) {
+    const profR = await rest("profiles", "select=*&user_id=eq." + user.id);
+    const prof = rows(profR)[0];
+    if (!prof) { showApp('<div class="panel"><p>No profile row is visible for this user. Was seed 0002 run?</p><p><button class="btn sm" id="out">Sign out</button></p></div>'); $("#out").onclick = () => signOut(); return; }
+    const clR = await rest("clients", "select=*&order=name.asc");
+    me = { user, profile: prof, role: prof.role, clients: rows(clR) };
+    dash.innerHTML = $("#wsTemplate").innerHTML;
+    if (!isBuilder()) $$("[data-builder-only]", dash).forEach(el => el.remove());
+    if (me.role === "admin") dash.dataset.admin = "1"; else { delete dash.dataset.admin; $$("[data-admin-only]", dash).forEach(el => el.remove()); }
+    fillUser(dash);
+    app.hidden = true; dash.hidden = false;
+    /* Which client to show: a client or builder has exactly one; an admin picks, and the pick is remembered for the tab. */
+    let client = null;
+    if (me.role === "admin") {
+      const pick = $("#clientPick"), wrap = pick && pick.closest("[data-admin-only]");
+      let want = null; try { want = sessionStorage.getItem(CLIENT_PICK); } catch (e) { }
+      client = me.clients.find(c => c.id === want) || me.clients[0] || null;
+      if (pick) {
+        pick.innerHTML = me.clients.map(c => '<option value="' + esc(c.id) + '"' + (client && c.id === client.id ? " selected" : "") + ">" + esc(c.name) + "</option>").join("");
+        wrap.hidden = !me.clients.length;
+        pick.addEventListener("change", () => { const c = me.clients.find(x => x.id === pick.value); if (!c) return; try { sessionStorage.setItem(CLIENT_PICK, c.id); } catch (e) { } mountClient(c); });
+      }
+    } else client = me.clients.find(c => c.id === prof.client_id) || me.clients[0] || null;
+    if (client) await mountClient(client);
+    else { cur = null; hubState = "none"; wsRoute(); }
+  }
+  function unmount() { closeMenu(); me = null; cur = null; hubState = "none"; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; history.replaceState(null, "", location.pathname); }
+
+  function hubMessage(title, text) { return '<div class="page"><h1>' + esc(title) + '</h1><p class="muted">' + esc(text) + "</p></div>"; }
+  const viewCtx = () => ({ metrics: cur ? cur.metrics : [], settings: cur ? cur.client : null, clientName: cur && cur.client ? cur.client.short_name || cur.client.name : "" });
+  function wsRoute() {
+    if (!me || dash.hidden) return;
+    let page = parseRoute(); const view = $("#view"), hubEl = $("#hubView"), crumb = $("#crumb");
+    if (!page) { history.replaceState(null, "", "#/dashboard"); page = "dashboard"; }
+    if (BUILDER_PAGES[page] && !isBuilder()) { location.replace("#/dashboard"); return; }
+    closeMenu();
+    if (WS_PAGES[page]) {
+      hubEl.hidden = true; view.hidden = false;
+      view.innerHTML = page === "dashboard" ? WsNextViews.dashboardHtml(viewCtx()) : page === "metrics" ? WsNextViews.metricsHtml(viewCtx(), metricsPeriod) : $("#tpl-" + page).innerHTML;
+      fillUser(view);
+      if (page === "support") fillEngagement(view);
+      if (page === "settings") fillSettings(view);
+      if (page === "metrics") $$("[data-period]", view).forEach(b => b.addEventListener("click", () => { metricsPeriod = b.dataset.period; wsRoute(); }));
+      crumb.textContent = WS_PAGES[page]; window.scrollTo(0, 0);
+    } else if (hubReady() && JipHub.has(page)) { view.hidden = true; hubEl.hidden = false; JipHub.render(); crumb.textContent = JipHub.titles[page] || "Build Hub"; }
+    else if (hubState === "ready") { location.replace("#/dashboard"); return; }
+    else {
+      view.hidden = true; hubEl.hidden = false; crumb.textContent = "Build Hub";
+      hubEl.innerHTML = hubState === "loading" ? hubMessage("Opening the Build Hub…", "Reading this workspace's hub content from the database.")
+        : hubState === "none" ? hubMessage("Nothing here yet", "This workspace has no Build Hub loaded. Import one on the admin page (Session 5) or with tools/hub-to-sql.mjs.")
+        : hubMessage("Build Hub unavailable", "The hub content could not be read. Sign out and back in, or try again in a moment.");
+    }
+    setActive(page);
+  }
+  function fillEngagement(el) {
+    const card = $("#engagement", el); if (!card) return; if (!hubReady()) { card.hidden = true; return; }
+    const M = JipHub.model(), C = JipHub.checklist(), done = (JipHub.state().checklist || {}).done || []; let t = 0, d = 0;
+    C.sections.forEach(s => { if (String(s.phase || 2) !== "2") return; s.items.forEach(it => { t++; if (done.indexOf(it.id) >= 0) d++; }); });
+    $("[data-eng-phase]", card).textContent = (M.meta.phase || "").split(" — ")[0] || "In progress"; $("[data-eng-progress]", card).textContent = (t ? Math.round(d / t * 100) : 0) + "% · " + d + " of " + t + " items";
+    $("[data-eng-gate]", card).textContent = (M.status.next && M.status.next.title) || "—"; $("[data-eng-updated]", card).textContent = M.meta.updated || "—"; card.hidden = false;
+  }
+
+  /* Settings: row counts for every account; two-factor and user lock panels for the admin. */
+  async function fillSettings(el) {
+    const tbl = $("#counts", el), reload = $("#reload", el);
+    if (reload) reload.onclick = () => wsRoute();
+    const counts = {};
+    for (const t of TABLES) { const r = await rest(t, "select=" + (t === "profiles" ? "user_id" : t === "clients" ? "id" : "client_id"), { headers: { Prefer: "count=exact" } }); counts[t] = r.ok ? ((r.headers.get("content-range") || "").split("/")[1] || rows(r).length) : "error " + r.status; }
+    if (tbl && tbl.isConnected) tbl.insertAdjacentHTML("beforeend", TABLES.map(t => "<tr><td>" + t + '</td><td class="num">' + esc(counts[t]) + "</td></tr>").join(""));
+    if (me.role !== "admin") return;
+    const box = $("#admin-panels", el); if (!box) return;
+    const user = me.user, verified = (user.factors || []).filter(f => f.status === "verified");
+    let h = '<div class="panel" id="mfa"><div class="ph"><h4>Two-factor (authenticator app)</h4><span class="pill ' + (verified.length ? "run" : "planned") + '">' + (verified.length ? "On" : "Off") + "</span></div>"
+      + (verified.length
+        ? "<p>Enrolled on " + esc(new Date(verified[0].created_at || Date.now()).toLocaleDateString()) + '. Every sign-in now asks for a code, and admin reads and writes need it.</p><div class="actions"><button class="btn sm" id="unenrol">Remove authenticator</button></div>'
+        : '<p>Admin reads and writes will require a code once you enrol.</p><div class="actions"><button class="btn sm primary" id="enrol">Enrol an authenticator</button></div>')
+      + '<div id="mfa-body"></div><p class="err" id="mfa-err" hidden></p></div>';
+    const users = await rest("profiles", "select=user_id,display_name,role,locked,client_id&order=display_name");
+    const cname = id => { const c = me.clients.find(x => x.id === id); return c ? c.short_name || c.name : "—"; };
+    h += '<div class="panel" id="users"><div class="ph"><h4>Users (admin)</h4></div><table class="plain"><tr><th>User</th><th>Role</th><th>Client</th><th>Locked</th><th></th></tr>'
+      + rows(users).map(u => "<tr><td>" + esc(u.display_name || u.user_id.slice(0, 8)) + "</td><td>" + esc(u.role) + "</td><td>" + esc(cname(u.client_id)) + "</td><td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + '</td><td><button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button></td></tr>").join("")
+      + '</table><p class="err" id="users-err" hidden></p><p class="note muted">Lock is enforced in the database: a locked user gets no new token and sees no rows.</p></div>';
+    box.innerHTML = h; box.hidden = false;
+    const mfaErr = m => { const e = $("#mfa-err"); if (e) { e.textContent = m; e.hidden = !m; } };
+    const enrol = $("#enrol");
     if (enrol) enrol.onclick = async () => {
       enrol.disabled = true; mfaErr("");
       for (const f of (user.factors || []).filter(f => f.status !== "verified")) await auth("/factors/" + f.id, { method: "DELETE" });
@@ -187,48 +323,48 @@
         try { qrHtml = '<div class="qr" id="qr" data-uri="' + esc(totp.uri) + '">' + TinyQR.toSvg(totp.uri, 4) + "</div>"; }
         catch (e) { qrHtml = '<p class="note warn">The QR code could not be drawn. In your authenticator app choose "enter a key manually" and type the key below.</p>'; }
       } else qrHtml = '<p class="note warn">No QR code is available. In your authenticator app choose "enter a key manually" and type the key below.</p>';
-      document.getElementById("mfa-body").innerHTML = '<p>Scan this with your authenticator app, then enter the code it shows.</p>' + qrHtml
+      $("#mfa-body").innerHTML = "<p>Scan this with your authenticator app, then enter the code it shows.</p>" + qrHtml
         + '<p class="muted">Or enter the key by hand: <code>' + esc(totp.secret || "") + "</code></p>"
         + '<form class="inline" id="vf"><input name="code" inputmode="numeric" pattern="[0-9]{6}" placeholder="6-digit code" required><button class="btn sm primary" type="submit">Confirm</button></form>';
-      document.getElementById("vf").addEventListener("submit", async e => {
+      $("#vf").addEventListener("submit", async e => {
         e.preventDefault();
         try { await verifyFactor(fac.id, e.target.code.value.trim()); await render(); } catch (x) { mfaErr(x.message); }
       });
     };
-    const un = document.getElementById("unenrol");
+    const un = $("#unenrol");
     if (un) un.onclick = async () => {
       if (!confirm("Remove the authenticator? Sign-in goes back to password only.")) return;
       const r = await auth("/factors/" + verified[0].id, { method: "DELETE" });
       if (!r.ok) return mfaErr(errMsg(r)); await render();
     };
-    document.querySelectorAll("[data-lock]").forEach(b => b.onclick = async () => {
+    $$("[data-lock]", box).forEach(b => b.onclick = async () => {
       b.disabled = true;
       const r = await rest("profiles", "user_id=eq." + b.dataset.lock, { method: "PATCH", body: { locked: b.dataset.to === "true" }, headers: { Prefer: "return=representation" } });
-      const e = document.getElementById("users-err");
-      if (!r.ok || !(r.json || []).length) { e.textContent = r.ok ? "Nothing changed: the database refused the write (admin writes need the second factor once enrolled, and a locked admin cannot write)." : errMsg(r); e.hidden = false; b.disabled = false; return; }
-      await render();
+      const e = $("#users-err");
+      if (!r.ok || !rows(r).length) { e.textContent = r.ok ? "Nothing changed: the database refused the write (admin writes need the second factor once enrolled, and a locked admin cannot write)." : errMsg(r); e.hidden = false; b.disabled = false; return; }
+      wsRoute();
     });
   }
 
   /* ---------- router ---------- */
-  function hashParams() { const h = location.hash.replace(/^#/, ""); return new URLSearchParams(h.includes("=") ? h : ""); }
+  function hashParams() { const h = location.hash.replace(/^#/, ""); return new URLSearchParams(h.includes("=") && !h.startsWith("/") ? h : ""); }
   async function render(opts) {
     const hp = hashParams();
-    if (hp.get("error")) { history.replaceState(null, "", location.pathname); save(null); return viewSignIn({ error: hp.get("error_description") || hp.get("error_code") || hp.get("error") }); }
+    if (hp.get("error")) { history.replaceState(null, "", location.pathname); save(null); unmount(); return viewSignIn({ error: hp.get("error_description") || hp.get("error_code") || hp.get("error") }); }
     if (hp.get("access_token") && hp.get("type") === "recovery") {
       save({ access_token: hp.get("access_token"), refresh_token: hp.get("refresh_token"), expires_at: Number(hp.get("expires_at")) || (Math.floor(Date.now() / 1000) + Number(hp.get("expires_in") || 3600)), user: null });
       history.replaceState(null, "", location.pathname);
       return viewSetPassword();
     }
-    if (!load()) return viewSignIn(opts);
-    if (session.expires_at && session.expires_at * 1000 < Date.now() + 5000) { try { await refresh(); } catch (e) { return viewSignIn({ error: e.message }); } }
+    if (!load()) { unmount(); return viewSignIn(opts); }
+    if (session.expires_at && session.expires_at * 1000 < Date.now() + 5000) { try { await refresh(); } catch (e) { unmount(); return viewSignIn({ error: e.message }); } }
     let user;
-    try { user = await getUser(); } catch (e) { save(null); return viewSignIn({ error: e.message }); }
+    try { user = await getUser(); } catch (e) { save(null); unmount(); return viewSignIn({ error: e.message }); }
     session.user = user; save(session);
     const verified = (user.factors || []).filter(f => f.status === "verified" && f.factor_type === "totp");
-    if (verified.length && (claims().aal || "aal1") !== "aal2") return viewChallenge(verified[0]);
-    return viewDashboard(user);
+    if (verified.length && (claims().aal || "aal1") !== "aal2") { unmount(); return viewChallenge(verified[0]); }
+    return mountWorkspace(user);
   }
-  window.addEventListener("hashchange", () => { if (hashParams().get("access_token") || hashParams().get("error")) render(); });
+  window.addEventListener("hashchange", () => { if (hashParams().get("access_token") || hashParams().get("error")) render(); else wsRoute(); });
   render();
 })();

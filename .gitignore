@@ -7,3 +7,5 @@ assets/hub/*.js
 .env.*
 supabase/.temp/
 supabase/.branches/
+# Real hub content converted to SQL for the live project stays out of the repo.
+supabase/import/
