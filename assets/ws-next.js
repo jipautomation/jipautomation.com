@@ -127,6 +127,17 @@
     document.getElementById("out").addEventListener("click", e => { e.preventDefault(); signOut(); });
   }
 
+  /* The enrol response gives the QR as a data URL wrapping raw SVG. Raw SVG holds '#'
+     (fill="#000"), which a URL reads as a fragment, so the image breaks. Re-encode it. */
+  function qrSrc(q) {
+    if (!q) return "";
+    let svg = q;
+    const m = q.match(/^data:image\/svg\+xml[^,]*,([\s\S]*)$/);
+    if (m) { svg = m[1]; try { svg = decodeURIComponent(svg); } catch (e) { } }
+    if (!/^\s*<svg[\s>]/i.test(svg)) return q;   // not raw SVG (e.g. base64 or a PNG): use as given
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+
   async function verifyFactor(factorId, code) {
     const c = await auth("/factors/" + factorId + "/challenge", { method: "POST", body: {} });
     if (!c.ok) throw new Error(errMsg(c));
@@ -179,7 +190,7 @@
       const r = await auth("/factors", { method: "POST", body: { factor_type: "totp", friendly_name: "Authenticator", issuer: "Threaded Automation" } });
       if (!r.ok) { mfaErr(errMsg(r)); enrol.disabled = false; return; }
       const fac = r.json;
-      document.getElementById("mfa-body").innerHTML = '<p>Scan this with your authenticator app, then enter the code it shows.</p><img class="qr" alt="QR code" src="' + esc(fac.totp.qr_code) + '"><p class="muted">Or enter the key by hand: <code>' + esc(fac.totp.secret) + "</code></p>"
+      document.getElementById("mfa-body").innerHTML = '<p>Scan this with your authenticator app, then enter the code it shows.</p><img class="qr" alt="QR code" src="' + esc(qrSrc(fac.totp.qr_code)) + '"><p class="muted">Or enter the key by hand: <code>' + esc(fac.totp.secret) + "</code></p>"
         + '<form class="inline" id="vf"><input name="code" inputmode="numeric" pattern="[0-9]{6}" placeholder="6-digit code" required><button class="btn sm primary" type="submit">Confirm</button></form>';
       document.getElementById("vf").addEventListener("submit", async e => {
         e.preventDefault();
