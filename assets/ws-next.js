@@ -127,15 +127,36 @@
     document.getElementById("out").addEventListener("click", e => { e.preventDefault(); signOut(); });
   }
 
-  /* The enrol response gives the QR as a data URL wrapping raw SVG. Raw SVG holds '#'
-     (fill="#000"), which a URL reads as a fragment, so the image breaks. Re-encode it. */
+  /* The enrol response gives the QR as a data URL wrapping SVG text, which can start with an
+     XML declaration and a comment before <svg> and holds '#' in fill colours. A URL reads '#'
+     as a fragment, so the image breaks. Re-encode every non-base64 image/svg+xml data URL. */
+  function qrSvgText(q) {
+    const m = String(q || "").match(/^data:image\/svg\+xml((?:;[^;,]*)*),([\s\S]*)$/i);
+    if (!m || /;base64/i.test(m[1])) return null;
+    let svg = m[2]; try { svg = decodeURIComponent(svg); } catch (e) { }
+    return svg;
+  }
   function qrSrc(q) {
-    if (!q) return "";
-    let svg = q;
-    const m = q.match(/^data:image\/svg\+xml[^,]*,([\s\S]*)$/);
-    if (m) { svg = m[1]; try { svg = decodeURIComponent(svg); } catch (e) { } }
-    if (!/^\s*<svg[\s>]/i.test(svg)) return q;   // not raw SVG (e.g. base64 or a PNG): use as given
-    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    const svg = qrSvgText(q);
+    return svg === null ? (q || "") : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+  /* Fallback when the image still fails: inline the <svg> element itself (scripts and event
+     attributes stripped), or say to use the key. */
+  function qrFallback(img, q) {
+    let svg = qrSvgText(q);
+    if (svg === null && /^data:image\/svg\+xml;base64,/i.test(q || "")) { try { svg = atob(q.split(",")[1]); } catch (e) { svg = null; } }
+    let el = null;
+    if (svg) {
+      try {
+        const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+        el = doc.querySelector("svg");
+        if (el) { el.querySelectorAll("script, foreignObject").forEach(n => n.remove()); el.querySelectorAll("*").forEach(n => { for (const a of [...n.attributes]) if (/^on/i.test(a.name) || /^(href|xlink:href)$/i.test(a.name) && /^\s*(javascript|data):/i.test(a.value)) n.removeAttribute(a.name); }); }
+      } catch (e) { el = null; }
+    }
+    const wrap = document.createElement("div");
+    if (el) { el.classList.add("qr"); el.setAttribute("role", "img"); el.setAttribute("aria-label", "QR code"); el.removeAttribute("width"); el.removeAttribute("height"); wrap.appendChild(document.importNode(el, true)); }
+    else { wrap.className = "note warn"; wrap.textContent = "The QR code could not be shown. In your authenticator app choose \"enter a key manually\" and type the key below."; }
+    img.replaceWith(wrap);
   }
 
   async function verifyFactor(factorId, code) {
@@ -190,8 +211,11 @@
       const r = await auth("/factors", { method: "POST", body: { factor_type: "totp", friendly_name: "Authenticator", issuer: "Threaded Automation" } });
       if (!r.ok) { mfaErr(errMsg(r)); enrol.disabled = false; return; }
       const fac = r.json;
-      document.getElementById("mfa-body").innerHTML = '<p>Scan this with your authenticator app, then enter the code it shows.</p><img class="qr" alt="QR code" src="' + esc(qrSrc(fac.totp.qr_code)) + '"><p class="muted">Or enter the key by hand: <code>' + esc(fac.totp.secret) + "</code></p>"
+      document.getElementById("mfa-body").innerHTML = '<p>Scan this with your authenticator app, then enter the code it shows.</p><img class="qr" id="qr" alt="QR code" src="' + esc(qrSrc(fac.totp.qr_code)) + '"><p class="muted">Or enter the key by hand: <code>' + esc(fac.totp.secret) + "</code></p>"
         + '<form class="inline" id="vf"><input name="code" inputmode="numeric" pattern="[0-9]{6}" placeholder="6-digit code" required><button class="btn sm primary" type="submit">Confirm</button></form>';
+      const qr = document.getElementById("qr");
+      qr.onerror = () => qrFallback(qr, fac.totp.qr_code);
+      if (qr.complete && qr.naturalWidth === 0) qrFallback(qr, fac.totp.qr_code);
       document.getElementById("vf").addEventListener("submit", async e => {
         e.preventDefault();
         try { await verifyFactor(fac.id, e.target.code.value.trim()); await render(); } catch (x) { mfaErr(x.message); }
