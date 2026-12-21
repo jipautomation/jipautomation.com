@@ -23,7 +23,8 @@
   .next-wrap th,.next-wrap td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
   .next-wrap th{font-weight:500;color:var(--ink-3)}
   .next-wrap td.num{font-family:var(--f-mono);text-align:right}
-  .next-wrap .qr{width:180px;height:180px;display:block;background:#fff;border-radius:8px;padding:8px;margin:8px 0}
+  .next-wrap .qr{width:200px;height:200px;display:block;background:#fff;border-radius:8px;margin:8px 0}
+  .next-wrap .qr svg{width:100%;height:100%;display:block}
   .next-wrap code{font-family:var(--f-mono);font-size:12px;word-break:break-all}
   .next-wrap .ok{color:var(--ok,#1a7f4b)}
   .next-wrap .warn{color:var(--warn,#a1620a)}
@@ -44,6 +45,7 @@
 <main class="next-wrap" id="app" aria-live="polite">
   <p class="muted">Loading…</p>
 </main>
+<script src="/assets/qr.js"></script>
 <script src="/assets/ws-next.js"></script>
 </body>
 </html>
