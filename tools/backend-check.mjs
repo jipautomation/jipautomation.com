@@ -113,6 +113,9 @@ if (expectLocked) {
 }
 try { me = await signIn(email, pw); me = await secondFactor(me); } catch (e) { console.error("\n" + e.message); process.exit(1); }
 const T = me.token;
+{ const c = claimsOf(T);
+  check(typeof c.user_role === "string", "token carries the hook's user_role claim (" + (c.user_role || "missing: enable the hook") + ")");
+  check(!("client_id" in c) || typeof c.client_id === "string", "token's client_id claim is " + ("client_id" in c ? "a string" : "absent (no client)") + ", never null"); }
 console.log("\nSigned in as " + email + " (token " + (claimsOf(T).aal || "aal1") + (typeof claimsOf(T).user_role === "string" ? ", hook claim user_role=" + claimsOf(T).user_role : ", no hook claim: hook not enabled") + ")");
 
 const prof = await rest("profiles", "select=*", { token: T });

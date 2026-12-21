@@ -140,12 +140,18 @@ begin
   if coalesce(p.locked, false) or (p.locked_until is not null and p.locked_until > now()) then
     return jsonb_build_object('error', jsonb_build_object(
       'http_code', 403,
-      'message', 'This account is locked. Email carson@threadedautomation.com to have it unlocked.'));
+      'message', 'This account is locked. Contact Threaded Automation to have it unlocked.'));
   end if;
 
   claims := coalesce(event -> 'claims', '{}'::jsonb);
   claims := jsonb_set(claims, '{user_role}', to_jsonb(coalesce(p.role, 'client')));
-  claims := jsonb_set(claims, '{client_id}', coalesce(to_jsonb(p.client_id::text), 'null'::jsonb));
+  -- Supabase validates the claims: client_id must be a string when present, never JSON null.
+  -- Admins have no client, so the key is removed rather than set to null.
+  if p.client_id is not null then
+    claims := jsonb_set(claims, '{client_id}', to_jsonb(p.client_id::text));
+  else
+    claims := claims - 'client_id';
+  end if;
   return jsonb_set(event, '{claims}', claims);
 end
 $$;
