@@ -471,7 +471,7 @@
         rtSubscribe(client.id, p => sh.refetch(p && p.data && p.data.table), () => syncNote());
         hubState = "ready"; refreshCounts();
       } else { hubState = "none"; $$(".side .cnt", dash).forEach(el => el.textContent = ""); }
-    } catch (e) { hubState = "error"; console.error(e); }
+    } catch (e) { hubState = "error"; console.warn("Hub load failed: " + e.message); }
     wsRoute();
   }
 
@@ -554,7 +554,7 @@
     else {
       view.hidden = true; hubEl.hidden = false; crumb.textContent = "Build Hub";
       hubEl.innerHTML = hubState === "loading" ? hubMessage("Opening the Build Hub…", "Reading this workspace's hub content from the database.")
-        : hubState === "none" ? hubMessage("Nothing here yet", "This workspace has no Build Hub loaded. Import one on the admin page (Session 5) or with tools/hub-to-sql.mjs.")
+        : hubState === "none" ? hubMessage("Nothing here yet", "This workspace has no Build Hub loaded yet. " + (me && me.role === "admin" ? "Import one on the Settings page (Import hub file)." : "Your builder will load it."))
         : hubMessage("Build Hub unavailable", "The hub content could not be read. Sign out and back in, or try again in a moment.");
     }
     setActive(page);
@@ -878,11 +878,14 @@
     if (verified.length && (claims().aal || "aal1") !== "aal2") { unmount(); return viewChallenge(verified[0]); }
     return mountWorkspace(user);
   }
-  window.addEventListener("hashchange", () => { if (hashParams().get("access_token") || hashParams().get("error")) render(); else wsRoute(); });
+  /* A fetch that fails while the workspace is being mounted (the connection dropped, or the page is
+     being left) must not end as an unhandled rejection: say so, with a way to try again. */
+  const guarded = p => p.catch(e => { console.debug("render stopped: " + e.message); if (!me) { dash.hidden = true; app.hidden = false; app.innerHTML = '<div class="ws-signin"><div class="signin"><span class="tag">' + esc(TAG) + '</span><h2>Could not load</h2><p class="err" role="alert">' + esc(e.message) + '</p><p class="note"><a href="#" id="again">Try again</a></p></div></div>'; const a = $("#again"); if (a) a.onclick = ev => { ev.preventDefault(); guarded(render()); }; } });
+  window.addEventListener("hashchange", () => { if (hashParams().get("access_token") || hashParams().get("error")) guarded(render()); else wsRoute(); });
   loadConfig().then(() => {
     const problem = configProblem();
     if (problem) { app.innerHTML = '<div class="ws-signin"><div class="signin"><span class="tag">' + esc(TAG) + '</span><h2>Not configured</h2><p class="err" role="alert" id="cfg-err">' + esc(problem) + "</p></div></div>"; return; }
     document.documentElement.dataset.wsProject = CFG.project;
-    render();
+    guarded(render());
   });
 })();
