@@ -20,7 +20,7 @@
   }, window.WS_NEXT_CONFIG || {});
   const LOCKED_MSG = "This account is locked. Contact Threaded Automation to have it unlocked.";
   const RECOVERY = "ws-next-recovery";   /* set while a password-reset link is being used */
-  const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client";
+  const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client", SIDE = "ws-next-side";
   const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
   const WS_PAGES = { dashboard: "Dashboard", metrics: "Metrics", support: "Support", settings: "Settings" };
   const BUILDER_PAGES = { home: 1, checklist: 1, gotchas: 1 };
@@ -333,6 +333,13 @@
     $$("[data-theme-pick]", el).forEach(b => { b.setAttribute("aria-pressed", String(b.dataset.themePick === currentTheme())); b.addEventListener("click", () => applyTheme(b.dataset.themePick)); });
     $$("[data-signout]", el).forEach(b => b.addEventListener("click", e => { e.preventDefault(); signOut(); }));
     const mb = $("#menuBtn", el); if (mb) mb.addEventListener("click", () => { $("#side").classList.contains("open") ? closeMenu() : openMenu(); });
+    /* Sidebar toggle. The link text is wrapped so the rail can hide it; the name stays as the
+       accessible label and tooltip. The choice is kept per browser. */
+    $$("#side a", el).forEach(a => { const t = [...a.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim()); if (!t.length) return; const sp = document.createElement("span"); sp.className = "lbl"; sp.textContent = t.map(n => n.textContent).join("").trim(); t.forEach(n => n.remove()); const cnt = $(".cnt", a); a.insertBefore(sp, cnt || null); a.setAttribute("aria-label", sp.textContent); a.title = sp.textContent; });
+    const tg = $("#sideToggle", el);
+    if (tg) { const apply = rail => { $("#side").classList.toggle("nav-collapsed", rail); $("#dashUi").classList.toggle("nav-collapsed", rail); tg.setAttribute("aria-expanded", String(!rail)); tg.setAttribute("aria-label", rail ? "Show navigation" : "Hide navigation"); tg.title = rail ? "Show navigation" : "Hide navigation"; };
+      let rail = false; try { rail = localStorage.getItem(SIDE) === "rail"; } catch (e) { } apply(rail);
+      tg.addEventListener("click", () => { rail = !$("#side").classList.contains("nav-collapsed"); apply(rail); try { localStorage.setItem(SIDE, rail ? "rail" : "open"); } catch (e) { } }); }
   }
 
   /* Reads everything the Workspace shows for one client. Every query is scoped by the
@@ -383,7 +390,7 @@
         const hv = $("#hubView");
         if (hv && !hv.dataset.tickListener) { hv.dataset.tickListener = "1"; hv.addEventListener("change", e => { const cb = e.target; if (cb && cb.matches && cb.matches("input[type=checkbox][data-id]") && shared) shared.touched.add(cb.dataset.id); }, true); }
         window.claude = { use: cap => Promise.resolve(cap === "db" && shared === sh ? sh.db : null) };
-        JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => { refreshCounts(); syncNote(); } });
+        JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => { refreshCounts(); syncNote(); restoreFocus(); } });
         rtSubscribe(client.id, () => sh.refetch(), () => syncNote());
         hubState = "ready"; refreshCounts();
       } else { hubState = "none"; $$(".side .cnt", dash).forEach(el => el.textContent = ""); }
@@ -423,7 +430,16 @@
     } else client = me.clients.find(c => c.id === prof.client_id) || me.clients[0] || null;
     if (client) await mountClient(client);
     else { cur = null; hubState = "none"; wsRoute(); }
+    focusStart();
   }
+  /* hub.js rebuilds the checklist on every change, which drops keyboard focus to the page body.
+     The last focused checkbox is remembered and re-focused after each render, without scrolling. */
+  let lastFocus = null;
+  document.addEventListener("focusin", e => { const t = e.target; if (t && t.matches && t.matches("#hubView input[type=checkbox][data-id]")) lastFocus = t.id; });
+  function restoreFocus() { if (!lastFocus || (document.activeElement && document.activeElement !== document.body)) return; const el = document.getElementById(lastFocus); if (el) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } } }
+  /* After sign-in, focus goes to the page's main heading. On a Build Hub page, which hub.js
+     re-renders as soon as the shared store answers, it goes to the first navigation link instead. */
+  function focusStart() { const hubShown = $("#hubView") && !$("#hubView").hidden; const h = (!hubShown && $("#dashUi .main h1, #dashUi .main h2")) || $("#side a"); if (!h) return; if (!h.hasAttribute("tabindex") && h.tagName !== "A") h.setAttribute("tabindex", "-1"); try { h.focus({ preventScroll: true }); } catch (e) { h.focus(); } }
   /* The checklist page prints hub.js's own saving note, written for another host; replace it with ours. */
   function syncNote() { const el = $("#hubView .savenote"); if (el && shared) el.textContent = shared.noteFor(); }
   function unmount() { closeMenu(); stopAccountChecks(); teardownShared(); me = null; cur = null; hubState = "none"; lastPage = null; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; document.body.classList.remove("ws-open"); history.replaceState(null, "", location.pathname); }
@@ -457,7 +473,7 @@
         : hubMessage("Build Hub unavailable", "The hub content could not be read. Sign out and back in, or try again in a moment.");
     }
     setActive(page);
-    const navigated = page !== lastPage; lastPage = page;
+    const navigated = page !== lastPage; lastPage = page; if (navigated) lastFocus = null;
     if (navigated && !/[?&]focus=/.test(location.hash)) { const m = mainPane(); if (m) m.scrollTop = 0; }
   }
   function fillEngagement(el) {

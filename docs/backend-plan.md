@@ -209,7 +209,13 @@ and the Users panel hides that button; a password-reset link can only set a pass
 shared store writes only the items the user clicked, so two viewers changing ticks within a
 second no longer undo each other; a refused write says so in the checklist note; the session
 refresh retries on network errors and signs out with a plain message when refused or expired;
-enrolling an authenticator re-reads the factor list first; the top bar wraps on phones.
+enrolling an authenticator re-reads the factor list first; the top bar wraps on phones. Later
+in the same session: the Project Map's card no longer widens the pane on phones; keyboard focus
+stays on a ticked box through re-renders; after sign-in focus lands on the page heading or the
+first navigation link; and a sidebar toggle in the top bar collapses the navigation to a 56px
+icon rail (icons keep their names as tooltips and accessible labels, Sign out stays in the
+rail), remembered per browser, keyboard-operable, animated unless reduced motion is on, and
+absent on phones where the drawer stays.
 
 Not proven here, because this container cannot reach the project: that Supabase Realtime
 accepts the publishable key on the WebSocket URL and delivers `postgres_changes` under these

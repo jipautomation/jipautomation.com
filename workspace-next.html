@@ -51,7 +51,28 @@
      belong to the pane and scroll with it, instead of to the fixed shell, whose overflow they would
      extend and which focusing one would then scroll. */
   body.ws-open .ws#dash .ui .main{position:relative;height:auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  /* Sidebar toggle (desktop only; phones keep the drawer). Collapsed, the sidebar becomes a 56px
+     icon rail: icons with their names as tooltips and accessible labels, counts and group labels
+     hidden, Sign out still in the rail. The main column takes the freed width. */
+  .ws .top .sidetoggle{display:inline-flex;align-items:center;justify-content:center;width:30px;height:28px;padding:0;margin-right:4px;color:var(--ink-2)}
+  .ws .top .sidetoggle svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .ws .top .sidetoggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (min-width:861px){
+    body.ws-open .ws#dash .ui{transition:grid-template-columns .18s ease}
+    /* class name chosen not to collide with site.css's marketing ".rail" grid */
+    body.ws-open .ws#dash .ui.nav-collapsed{grid-template-columns:56px minmax(0,1fr)}
+    .ws .ui .side.nav-collapsed{padding-inline:8px}
+    .ws .ui .side.nav-collapsed .lbl,.ws .ui .side.nav-collapsed .cnt,.ws .ui .side.nav-collapsed .grp,.ws .ui .side.nav-collapsed .who span{display:none}
+    .ws .ui .side.nav-collapsed a{justify-content:center;padding:9px 0}
+    .ws .ui .side.nav-collapsed a svg{width:17px;height:17px}
+    .ws .ui .side.nav-collapsed .who{justify-content:center;padding:8px 0}
+  }
+  @media (prefers-reduced-motion:reduce){body.ws-open .ws#dash .ui{transition:none}}
+  /* Project Map: the diagram scrolls inside its card; the card may not widen the pane. */
+  #hubView .page,#hubView .mapwrap,#hubView .mapcard{min-width:0}
+  @media (max-width:1100px){#hubView .mapwrap{grid-template-columns:minmax(0,1fr)}}
   @media (max-width:860px){
+    .ws .top .sidetoggle{display:none}
     body.ws-open .ws#dash .ui .side{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));bottom:0;height:auto}
     /* The top bar must never set the main column's width: let it wrap, and let the client picker shrink. */
     .ws .top{flex-wrap:wrap;row-gap:6px;min-width:0}
@@ -105,7 +126,7 @@
         <a href="#" class="signout" data-signout><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</a>
       </aside>
       <div class="main">
-        <div class="top"><button type="button" class="btn sm menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false">☰ Menu</button><span class="crumb" id="crumb">Dashboard</span><span>·</span><span data-ws-client></span><span class="sp"></span><label class="pick" data-admin-only hidden>Viewing <select id="clientPick" aria-label="Client to view"></select></label></div>
+        <div class="top"><button type="button" class="btn sm menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false">☰ Menu</button><button type="button" class="btn sm sidetoggle" id="sideToggle" aria-label="Hide navigation" title="Hide navigation" aria-expanded="true" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><span class="crumb" id="crumb">Dashboard</span><span>·</span><span data-ws-client></span><span class="sp"></span><label class="pick" data-admin-only hidden>Viewing <select id="clientPick" aria-label="Client to view"></select></label></div>
         <div class="body" id="view"></div>
         <div class="hub" id="hubView" hidden></div>
       </div>
