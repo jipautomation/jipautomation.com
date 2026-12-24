@@ -298,10 +298,13 @@ still saving, Restore and its undo; the log; the pane keeping its scroll positio
 with the sidebar open and collapsed; no admin panel, zero admin rows and 403 on every function
 for a client and a builder; and the Demo client seeing only Demo. The check script proves the
 same separation rules through the Data API. The Session 3 and 4 suites, the scroll, fix,
-sidebar and input-states suites (55, 17, 19, 30, 24, 25 checks) still pass, and the key
-behaviours of all of them were also run in WebKit (WebKitGTK through WebDriver, 28 checks):
-the only difference seen is that WebKit scrolls a keyboard-ticked box into view when it was
-already off screen, which Chromium does not; nothing on screen moves in either.
+sidebar and input-states suites (55, 17, 19, 30, 24, 25 checks) still pass in Chromium, and
+every suite, this session's included, was also run in Playwright's WebKit: all pass.
+Differences seen, none a page bug: WebKit scrolls a keyboard-ticked box into view when it was
+already off screen, Chromium leaves the pane alone, and nothing on screen moves in either;
+WebKit lays the checklist out a little taller, so fewer rows fit a 700px window; WebKit reports
+a fetch aborted by a reload as a page error, Chromium does not; and `innerText` of a select
+lists every option in Chromium but only the chosen one in WebKit (one test had relied on that).
 
 Not proven here: the real reset email and its redirect, the real `recover` rate limit (Supabase
 sends at most a few emails an hour without custom SMTP), and Safari itself as opposed to the
