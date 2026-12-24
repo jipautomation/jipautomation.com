@@ -5,8 +5,11 @@
    Reads the project URL and publishable key from supabase/project.json.
 
    Usage:
-     node tools/backend-check.mjs <email> [--other-client <slug>] [--expect-locked]
+     node tools/backend-check.mjs <email> [--other-client <slug>] [--second-user <email>] [--expect-locked]
    The password is prompted (or read from CHECK_PASS). It is never written anywhere.
+   --second-user <email>: after the first user's tick probe, signs in as this second user (password
+   prompted, or CHECK_PASS2) and proves the first user's tick is invisible to them. Meant for
+   a builder as the first user and a user of another client as the second.
    If the user has an authenticator enrolled, the 6-digit code is prompted (or CHECK_TOTP).
    --expect-locked: the user's profiles.locked is true, so sign-in must be refused with
    the lock message and nothing else runs.
@@ -24,6 +27,8 @@
      --other-client <slug>  that client is invisible to a non-admin and visible to an admin
      --expect-locked        a locked user is refused at sign-in (the access-token hook)
      --expect-mfa-gate      an enrolled admin at aal1 sees zero rows (reads need the second factor)
+     rpc                    nobody can call public.rls_auto_enable through /rest/v1/rpc (signed out or in)
+     --second-user <email>  a tick by the first user (a builder) is not visible to the second user
    Exit code 0 when every check passes, 1 otherwise. */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -42,7 +47,7 @@ const FLAGS = new Set(["expect-locked", "expect-mfa-gate"]);
 for (let i = args.length - 1; i >= 0; i--) if (args[i].startsWith("--")) { const k = args[i].slice(2); if (FLAGS.has(k)) { opt[k] = true; args.splice(i, 1); } else { opt[k] = args[i + 1]; args.splice(i, 2); } }
 const email = args[0];
 const expectLocked = "expect-locked" in opt, expectMfaGate = "expect-mfa-gate" in opt;
-if (!email || !email.includes("@")) { console.error("usage: node tools/backend-check.mjs <email> [--other-client <slug>] [--expect-locked]"); process.exit(2); }
+if (!email || !email.includes("@")) { console.error("usage: node tools/backend-check.mjs <email> [--other-client <slug>] [--second-user <email>] [--expect-locked]"); process.exit(2); }
 
 let fails = 0;
 const pass = m => console.log("  PASS  " + m);
@@ -105,6 +110,12 @@ for (const t of TABLES) {
   const r = await rest("checklist_ticks", "", { method: "POST", body: { client_id: randomUUID(), item_id: "probe" }, prefer: "return=representation" });
   check(refused(r), "write refused (HTTP " + r.status + ")");
 }
+/* The event-trigger function behind "RLS on new tables": SECURITY DEFINER, so nobody may call it through the API. */
+const rpcRefused = r => r.status === 401 || r.status === 403 || r.status === 404;
+{
+  const r = await api("/rest/v1/rpc/rls_auto_enable", { method: "POST", body: {} });
+  check(rpcRefused(r), "rpc/rls_auto_enable refused when signed out (HTTP " + r.status + (rpcRefused(r) ? "" : ": run migration 0004") + ")");
+}
 
 /* 2. Signed in */
 const pw = await ask("Password for " + email, "CHECK_PASS");
@@ -139,6 +150,10 @@ const T = me.token;
   check(!("client_id" in c) || typeof c.client_id === "string", "token's client_id claim is " + ("client_id" in c ? "a string" : "absent (no client)") + ", never null"); }
 console.log("\nSigned in as " + email + " (token " + (claimsOf(T).aal || "aal1") + (typeof claimsOf(T).user_role === "string" ? ", hook claim user_role=" + claimsOf(T).user_role : ", no hook claim: hook not enabled") + ")");
 
+{
+  const r = await api("/rest/v1/rpc/rls_auto_enable", { method: "POST", token: T, body: {} });
+  check(rpcRefused(r), "rpc/rls_auto_enable refused when signed in (HTTP " + r.status + ")");
+}
 const prof = await rest("profiles", "select=*", { token: T });
 const mine = rows(prof).find(p => p.user_id === me.userId);
 check(!!mine, "own profile row visible");
@@ -187,6 +202,22 @@ if (clientId) {
   const ins = await rest("checklist_ticks", "", { method: "POST", token: T, body: { client_id: clientId, item_id: item, ticked_by: me.userId }, prefer: "return=representation" });
   if (canTick) {
     check(ins.status === 201, role + " can tick own client (HTTP " + ins.status + ")");
+    if (opt["second-user"]) {
+      const em2 = String(opt["second-user"]).toLowerCase();
+      console.log("\n  Second user " + em2 + " looks for that tick");
+      const pw2 = await ask("Password for " + em2, "CHECK_PASS2");
+      try {
+        let me2 = await signIn(em2, pw2); me2 = await secondFactor(me2);
+        const seen = await rest("checklist_ticks", "select=client_id,item_id&item_id=eq." + item, { token: me2.token });
+        const mine2 = rows(await rest("profiles", "select=user_id,role,client_id", { token: me2.token })).find(p => p.user_id === me2.userId) || {};
+        const same = mine2.client_id === clientId, admin2 = mine2.role === "admin";
+        if (same || admin2) check(seen.ok && rows(seen).length === 1, em2 + " is " + (admin2 ? "an admin" : "on the same client") + " and sees the tick (" + rows(seen).length + ")");
+        else check(seen.ok && rows(seen).length === 0, em2 + " (" + (mine2.role || "?") + " of another client) does not see the tick (" + rows(seen).length + " rows)");
+        const all2 = rows(await rest("checklist_ticks", "select=client_id", { token: me2.token }));
+        if (!same && !admin2) check(all2.every(r => r.client_id !== clientId), em2 + " sees no " + role + "'s-client ticks at all (" + all2.length + " rows, none for that client)");
+        await api("/auth/v1/logout", { method: "POST", token: me2.token }).catch(() => { });
+      } catch (e) { fail("second user could not sign in: " + e.message); }
+    }
     const del = await rest("checklist_ticks", "client_id=eq." + clientId + "&item_id=eq." + item, { method: "DELETE", token: T, prefer: "return=representation" });
     check(del.ok && rows(del).length === 1, role + " can remove the probe tick (HTTP " + del.status + ")");
     const spoof = await rest("checklist_ticks", "", { method: "POST", token: T, body: { client_id: clientId, item_id: item + "-2", ticked_by: randomUUID() }, prefer: "return=representation" });

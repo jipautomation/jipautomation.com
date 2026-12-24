@@ -5,8 +5,9 @@ encrypted file per client to a managed backend that can serve several clients sa
 Backend: Supabase (Postgres, Auth, Data API, Realtime). Site stays static on GitHub Pages,
 no build step, no npm in the site.
 
-Status: Sessions 1 to 3 built (schema and separation; server-checked identity; the data
-path, all on a test page, workspace-next.html, not linked from the site). Sessions 4 to 6 to come.
+Status: Sessions 1 to 4 built (schema and separation; server-checked identity; the data
+path; shared ticks and the n8n writer, all on a test page, workspace-next.html, not linked
+from the site). Sessions 5 and 6 to come.
 
 ## Target design, five parts
 
@@ -151,14 +152,60 @@ users against a mock of the Auth and Data APIs and checks every page, the number
 merge, the client picker and the aal1 gate (55 checks). By hand: run 0003 and 0004 in the
 SQL editor. The real load happens at switch-over, in the live project.
 
-**Session 4. Shared ticks and n8n writes.** Build: a store mode in hub.js that upserts a
-`checklist_ticks` row on change and subscribes to Realtime for the client's rows; a migration
-creating an `n8n_writer` Postgres role with insert and update on `metrics_daily` only, and a
-policy scoped to that role. Test: a tick in one browser appears in another for the same client
-within seconds and not for Demo; a test n8n run inserts a row and the Metrics page shows it;
-the n8n role selecting from `profiles` is refused. By hand: set the role's password in the
-SQL editor (never in a file); n8n Postgres credential against the session pooler; enable
-Realtime for the ticks table.
+**Session 4. Shared ticks and n8n writes. Built.** Files: `supabase/migrations/0004_shared_ticks_n8n.sql`,
+`assets/ws-next.js` (Realtime client and the shared store), `tools/backend-check.mjs`
+(`--second-user`, rpc checks).
+
+Shared ticks: `hub.js` was written for a "db" capability (`doc(path).set` and
+`doc(path).onSnapshot`) and falls back to localStorage without one. The test page now provides
+that capability, per client, backed by `checklist_ticks`: a tick or un-tick becomes an upsert
+of one row (`on_conflict=client_id,item_id`, `done` true or false, `ticked_by` the signed-in
+user), and a Realtime subscription on `postgres_changes` for `checklist_ticks` filtered to the
+client's id refetches the rows and pushes the merged list back into `hub.js`. The merge is the
+Session 3 rule (import list, then rows on top). The Realtime client is about sixty lines of
+plain WebSocket: join with the user's access token, heartbeat every 25 seconds, token update
+on refresh, reconnect with backoff, leave on client switch or sign-out. Row-level security
+applies to the subscription on the server, so a viewer only receives rows its select policy
+allows; Demo never hears about Northwind. The localStorage cache `hub.js` keeps is dropped on
+every mount, because every tab on the origin shares it and the database is now the source of
+truth. `hub.js` is unchanged; its own saving note on the checklist page is replaced with an
+honest one ("shared live", "connecting", or "live updates unavailable"). Inputs-needed states
+and notes still live in the browser only.
+
+n8n writer: a login role `n8n_writer` with no table grants at all and execute on exactly one
+function, `app.n8n_upsert_metrics(slug, day, ...fifteen columns..., source)`, SECURITY
+DEFINER, which resolves the slug, validates the day and the exceptions object, and upserts the
+row on `(client_id, day)`. Chosen over grants plus a policy because the role then needs no
+select on `clients`, the column list is fixed by the signature, a second run for the same day
+is an update by construction, and schema `app` is not exposed by the Data API, so the function
+cannot be reached through `/rest/v1/rpc` by anyone. The role is refused on `profiles`,
+`client_data`, `checklist_ticks`, `clients` and on direct reads or writes of `metrics_daily`.
+The password is set by hand in the SQL editor and lives in n8n's credential store only.
+
+Linter fix: `public.rls_auto_enable()`, the event-trigger function behind the project setting
+"enable RLS on new tables", was executable by PUBLIC, so anon and authenticated could call it
+through `/rest/v1/rpc`. Execute is revoked from public, anon and authenticated. The event
+trigger keeps working: Postgres checks EXECUTE on a trigger function when the trigger is
+created, not when it fires, and the owner keeps execute anyway.
+
+Proven here: the migration applied twice to a local Postgres; the n8n function as
+`n8n_writer` inserted then updated the same client-day (one row, `action` inserted then
+updated), refused an unknown slug and a non-object exceptions value; `has_table_privilege`
+and real queries as `n8n_writer` refused every other table; anon and authenticated cannot
+execute either function. In the browser, against a mock of the Auth, Data and Realtime APIs:
+a builder's tick and un-tick reach an admin tab on the same client within a second, with one
+debounced upsert per change, the un-tick stored as a `done=false` row; the Demo channel
+received nothing; a reload with an empty localStorage shows the server's ticks; after the
+server dropped every socket both tabs reconnected and ticks flowed again; an admin switching
+to Demo left the Northwind channel. The check script proves a builder's tick is invisible to
+the Demo user and visible to the admin, and that `rpc/rls_auto_enable` is refused signed out
+and signed in (17 browser checks, 55 regression checks, all green).
+
+Not proven here, because this container cannot reach the project: that Supabase Realtime
+accepts the publishable key on the WebSocket URL and delivers `postgres_changes` under these
+policies (the page shows "live updates unavailable" with the server's reason if not); that
+the shared pooler accepts the custom role `n8n_writer.<project-ref>`; and the actual n8n
+Postgres node run. Each has a by-hand test below.
 
 **Session 5. Admin page.** Build: an admin-only section with a client switcher, an editor
 for status fields and the client settings, a user list with lock, unlock and send-reset, and
@@ -167,7 +214,8 @@ Build Hub page) and replace that client's `client_data`. The import applies the 
 `tools/hub-compose.mjs` applies today (journey, deal documents and sources from the client
 removed, document archive emptied, asks section retitled), stamps `seed_version`, and shows
 a summary before writing. The trimming logic is already in `tools/hub-trim.mjs`, shared by
-`tools/hub-to-sql.mjs` and, from this session, the page. Test: edit the next gate, reload the client Workspace, see it with
+`tools/hub-to-sql.mjs` and, from this session, the page. Inputs-needed states (asked,
+answered) move to the database here too, with the same shim as ticks. Test: edit the next gate, reload the client Workspace, see it with
 no deploy; import a file and see the new release; a client user gets nothing on the admin
 route and every write is refused. By hand: none.
 

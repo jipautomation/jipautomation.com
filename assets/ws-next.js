@@ -6,7 +6,11 @@
    admin lock/unlock. Session (tokens) lives in sessionStorage, so closing the tab signs out.
    Session 3: after sign-in the signed-in client's hub content, ticks, daily metrics and
    settings are read from the database and rendered with the live site's hub.js (unmodified)
-   and assets/ws-next-views.js (Dashboard, Metrics). An admin picks which client to view. */
+   and assets/ws-next-views.js (Dashboard, Metrics). An admin picks which client to view.
+   Session 4: checklist ticks are shared. hub.js was built for a "db" capability (doc().set and
+   doc().onSnapshot); this file provides one backed by checklist_ticks rows and a Realtime
+   subscription on the client's rows, so a tick in one browser shows in every other within
+   seconds. Ken (inputs) states and notes stay in the browser until a later session. */
 (function () {
   "use strict";
   const CFG = Object.assign({
@@ -25,6 +29,7 @@
   let me = null;            /* { user, profile, role, clients[] } */
   let cur = null;           /* { client, hub, ticks, metrics, state } for the client being viewed */
   let hubState = "none", metricsPeriod = "all", lastHubClient = null;
+  let shared = null;        /* the db shim for the client being viewed (Session 4) */
 
   /* ---------- appearance (same behaviour as the live site) ---------- */
   function applyTheme(t) { if (t === "system") root.removeAttribute("data-theme"); else root.dataset.theme = t; $$("[data-theme-pick]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.themePick === t))); try { localStorage.setItem("jip-theme", t); } catch (e) { } }
@@ -67,6 +72,7 @@
     const r = await auth("/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: session.refresh_token }, token: CFG.key });
     if (!r.ok) { save(null); render(); throw new Error(errMsg(r)); }
     save(fromTokenResponse(r.json));
+    rtToken();
   }
   async function signOut(msg) {
     if (session) { try { await auth("/logout", { method: "POST", body: {} }); } catch (e) { } }
@@ -152,6 +158,102 @@
     save(fromTokenResponse(v.json));
   }
 
+
+  /* ---------- Realtime (plain WebSocket, Supabase's phoenix protocol v1.0.0) ----------
+     One socket for the page, one channel for the client being viewed. The server applies the
+     select policy to the subscription, so a viewer only ever receives rows it may read. */
+  const RT = { ws: null, ref: 0, sub: null, hb: null, backoff: 1000, timer: null, status: "off" };
+  const rtUrl = () => CFG.url.replace(/^http/, "ws") + "/realtime/v1/websocket?apikey=" + encodeURIComponent(CFG.key) + "&vsn=1.0.0";
+  const rtSend = m => { try { if (RT.ws && RT.ws.readyState === 1) RT.ws.send(JSON.stringify(m)); } catch (e) { } };
+  function rtSetStatus(st, why) { RT.status = st; RT.why = why || ""; if (RT.sub && RT.sub.onStatus) RT.sub.onStatus(st, RT.why); }
+  function rtOpen() {
+    if (RT.ws && (RT.ws.readyState === 0 || RT.ws.readyState === 1)) return;
+    if (!("WebSocket" in window)) return rtSetStatus("error", "no WebSocket");
+    let ws; try { ws = new WebSocket(rtUrl()); } catch (e) { return rtSetStatus("error", String(e.message || e)); }
+    RT.ws = ws; rtSetStatus("connecting");
+    ws.onopen = () => { RT.backoff = 1000; clearInterval(RT.hb); RT.hb = setInterval(() => rtSend({ topic: "phoenix", event: "heartbeat", payload: {}, ref: String(++RT.ref) }), 25000); if (RT.sub) rtJoin(); };
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (!RT.sub || m.topic !== RT.sub.topic) return;
+      if (m.event === "phx_reply" && m.ref === RT.sub.joinRef) { const ok = m.payload && m.payload.status === "ok"; rtSetStatus(ok ? "live" : "error", ok ? "" : JSON.stringify((m.payload || {}).response || m.payload)); if (ok) RT.sub.onChange(); }
+      else if (m.event === "postgres_changes") RT.sub.onChange(m.payload);
+      else if (m.event === "system" && m.payload && m.payload.status === "error") rtSetStatus("error", m.payload.message || "subscription error");
+      else if (m.event === "phx_error" || m.event === "phx_close") rtSetStatus("error", "channel closed");
+    };
+    ws.onclose = () => { clearInterval(RT.hb); RT.hb = null; if (RT.ws !== ws) return; RT.ws = null; if (!RT.sub) return; rtSetStatus("reconnecting"); clearTimeout(RT.timer); RT.timer = setTimeout(rtOpen, RT.backoff); RT.backoff = Math.min(30000, RT.backoff * 2); };
+    ws.onerror = () => { };
+  }
+  function rtJoin() {
+    const s = RT.sub; s.joinRef = String(++RT.ref);
+    rtSend({ topic: s.topic, event: "phx_join", ref: s.joinRef, join_ref: s.joinRef, payload: {
+      config: { broadcast: { ack: false, self: false }, presence: { key: "" }, private: false,
+        postgres_changes: [{ event: "*", schema: "public", table: "checklist_ticks", filter: "client_id=eq." + s.clientId }] },
+      access_token: session && session.access_token } });
+  }
+  function rtToken() { if (RT.sub && session) rtSend({ topic: RT.sub.topic, event: "access_token", payload: { access_token: session.access_token }, ref: String(++RT.ref) }); }
+  function rtSubscribe(clientId, onChange, onStatus) {
+    rtUnsubscribe();
+    RT.sub = { topic: "realtime:ticks:" + clientId, clientId, onChange, onStatus, joinRef: null };
+    if (RT.ws && RT.ws.readyState === 1) rtJoin(); else rtOpen();
+  }
+  function rtUnsubscribe() {
+    if (RT.sub) rtSend({ topic: RT.sub.topic, event: "phx_leave", payload: {}, ref: String(++RT.ref) });
+    RT.sub = null; clearTimeout(RT.timer); rtSetStatus("off");
+  }
+
+  /* ---------- the shared store hub.js talks to ----------
+     hub.js asks window.claude.use("db") for an object with doc(path).onSnapshot(cb, err) and
+     doc(path).set(value). "hub/checklist" is backed by checklist_ticks for the client being
+     viewed; "hub/ken" and "hub/notes" accept writes and keep nothing (hub.js already keeps
+     them in localStorage). The merge rule is the loader's: the import's done list, then
+     tick rows on top (done=true adds, done=false removes). */
+  function makeShared(client, importDone, ticks) {
+    const sh = { client, importDone: importDone.slice(), serverDone: null, listeners: [], dead: false, note: "", pending: null, refetching: false };
+    const merge = rows => { const d = new Set(sh.importDone); rows.forEach(t => { if (t.done) d.add(t.item_id); else d.delete(t.item_id); }); return d; };
+    sh.serverDone = merge(ticks);
+    const emit = () => {
+      if (sh.dead) return;
+      const snap = { exists: true, data: () => ({ done: [...sh.serverDone] }) };
+      sh.listeners.forEach(fn => { try { fn(snap); } catch (e) { } });
+      /* hub.js re-renders its own checklist page on a change; the Dashboard and Support pages
+         (ours) show tick counts too, so they are re-rendered here. */
+      refreshCounts(); const pg = parseRoute(); if (pg === "dashboard" || pg === "support") wsRoute();
+    };
+    const refetch = async () => {
+      if (sh.dead) return;
+      if (sh.refetching) { sh.pending = true; return; }
+      sh.refetching = true;
+      try { const r = await rest("checklist_ticks", "select=item_id,done&client_id=eq." + client.id); if (r.ok && !sh.dead) { sh.serverDone = merge(rows(r)); emit(); } }
+      catch (e) { }
+      sh.refetching = false; if (sh.pending) { sh.pending = false; refetch(); }
+    };
+    sh.refetch = refetch;
+    sh.noteFor = () => RT.status === "live" ? "Ticks are shared live with everyone on this workspace. Notes stay in this browser."
+      : RT.status === "error" ? "Ticks are saved to the database. Live updates are unavailable here" + (RT.why ? " (" + RT.why + ")" : "") + "; reload to see others' ticks. Notes stay in this browser."
+      : "Ticks are saved to the database. Connecting for live updates… Notes stay in this browser.";
+    const docs = {
+      "hub/checklist": {
+        onSnapshot(cb) { sh.listeners.push(cb); setTimeout(() => { if (!sh.dead) cb({ exists: true, data: () => ({ done: [...sh.serverDone] }) }); }, 0); return () => { sh.listeners = sh.listeners.filter(f => f !== cb); }; },
+        async set(val) {
+          if (sh.dead) return;
+          const want = new Set((val && val.done) || []), have = sh.serverDone;
+          const changes = [];
+          want.forEach(id => { if (!have.has(id)) changes.push({ client_id: client.id, item_id: id, done: true, ticked_by: me.user.id }); });
+          have.forEach(id => { if (!want.has(id)) changes.push({ client_id: client.id, item_id: id, done: false, ticked_by: me.user.id }); });
+          if (!changes.length) return;
+          const r = await rest("checklist_ticks", "on_conflict=client_id,item_id", { method: "POST", body: changes, headers: { Prefer: "resolution=merge-duplicates,return=minimal" } });
+          if (r.status === 401 || r.status === 403) { const e = new Error("not granted"); e.code = "not_granted"; refetch(); throw e; }
+          if (!r.ok) { const e = new Error(errMsg(r)); e.code = "error"; refetch(); throw e; }
+          sh.serverDone = want;
+        }
+      }
+    };
+    const local = { onSnapshot() { return () => { }; }, set() { return Promise.resolve(); } };
+    sh.db = { doc: path => docs[path] || local };
+    return sh;
+  }
+  function teardownShared() { if (shared) { shared.dead = true; shared.listeners = []; } shared = null; rtUnsubscribe(); try { delete window.claude; } catch (e) { window.claude = undefined; } }
+
   /* ---------- the workspace (in #dash) ---------- */
   function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("failed " + src)); document.head.appendChild(s); }); }
   function closeMenu() { const sd = $("#side"), b = $("#menuBtn"); if (sd) sd.classList.remove("open"); if (b) b.setAttribute("aria-expanded", "false"); const sc = $(".scrim"); if (sc) sc.remove(); }
@@ -199,6 +301,7 @@
       const done = new Set(d.checklist.done || []);
       rows(ticks).forEach(t => { if (t.done) done.add(t.item_id); else done.delete(t.item_id); });
       hub = { seed_version: data.seed_version || "", model: d.model, checklist: Object.assign({}, d.checklist, { done: [...done] }), docs: d.docs || {} };
+      hub.importDone = (d.checklist.done || []).slice();
     }
     return { client, hub, ticks: rows(ticks), metrics: rows(metrics), imported_at: data && data.imported_at };
   }
@@ -206,6 +309,7 @@
   async function mountClient(client) {
     cur = { client, hub: null, ticks: [], metrics: [] }; hubState = "loading";
     $$("[data-ws-client]", dash).forEach(x => x.textContent = client.name);
+    teardownShared();
     if (window.JipHub && JipHub.reset) JipHub.reset();
     wsRoute();
     try {
@@ -215,9 +319,18 @@
         if (!window.JipHub) await loadScript("/assets/hub.js");
         /* hub.js keeps ticks and notes in localStorage per origin, not per client: clear them when
            the client being viewed changes, so one client's local ticks never show on another. */
-        if (lastHubClient && lastHubClient !== client.id) { try { ["hub.seed", "hub.checklist", "hub.ken", "hub.notes"].forEach(k => localStorage.removeItem(k)); } catch (e) { } }
+        /* Since Session 4 the database is the source of truth for ticks, and localStorage is shared by
+           every tab on this origin (an admin tab on another client writes the same keys), so the cache
+           is dropped before every mount, not only when the client changes. */
+        try { ["hub.seed", "hub.checklist", "hub.ken", "hub.notes"].forEach(k => localStorage.removeItem(k)); } catch (e) { }
         lastHubClient = client.id;
-        JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => refreshCounts() });
+        /* Shared ticks: hub.js sees a "db" capability backed by checklist_ticks + Realtime. The
+           shim is installed per client and torn down before the next one. */
+        shared = makeShared(client, b.hub.importDone, b.ticks);
+        const sh = shared;
+        window.claude = { use: cap => Promise.resolve(cap === "db" && shared === sh ? sh.db : null) };
+        JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => { refreshCounts(); syncNote(); } });
+        rtSubscribe(client.id, () => sh.refetch(), () => syncNote());
         hubState = "ready"; refreshCounts();
       } else { hubState = "none"; $$(".side .cnt", dash).forEach(el => el.textContent = ""); }
     } catch (e) { hubState = "error"; console.error(e); }
@@ -250,7 +363,9 @@
     if (client) await mountClient(client);
     else { cur = null; hubState = "none"; wsRoute(); }
   }
-  function unmount() { closeMenu(); me = null; cur = null; hubState = "none"; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; history.replaceState(null, "", location.pathname); }
+  /* The checklist page prints hub.js's own saving note, written for another host; replace it with ours. */
+  function syncNote() { const el = $("#hubView .savenote"); if (el && shared) el.textContent = shared.noteFor(); }
+  function unmount() { closeMenu(); teardownShared(); me = null; cur = null; hubState = "none"; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; history.replaceState(null, "", location.pathname); }
 
   function hubMessage(title, text) { return '<div class="page"><h1>' + esc(title) + '</h1><p class="muted">' + esc(text) + "</p></div>"; }
   const viewCtx = () => ({ metrics: cur ? cur.metrics : [], settings: cur ? cur.client : null, clientName: cur && cur.client ? cur.client.short_name || cur.client.name : "" });
