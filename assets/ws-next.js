@@ -772,12 +772,13 @@
     const el = $("#imp"); if (!el) return; const c = cur && cur.client;
     if (!c) { el.innerHTML = '<div class="ph"><h4>Import hub file</h4></div><p class="muted">No client to import into.</p>'; return; }
     const prevR = await rest("client_data_previous", "select=seed_version,replaced_at,release:data->model->meta->>release&client_id=eq." + c.id);
+    if (!el.isConnected) return;   /* the panels were redrawn while the previous copy was being read: the newer call owns the page */
     const prev = rows(prevR)[0] || null; const curHub = hubReady() ? JipHub.model() : null, curMeta = (curHub && curHub.meta) || {};
     el.innerHTML = '<div class="ph"><h4>Import hub file · ' + esc(c.name) + '</h4><span class="muted small">current: ' + esc(curHub ? (curMeta.release || "?") + " · seed " + (cur.hub.seed_version || "?") : "none loaded") + "</span></div>"
       + '<p>Choose the composed <code>hub.json</code> for this client. The same trims as <code>tools/hub-compose.mjs</code> are applied here, a summary is shown, and nothing is written until you confirm.</p>'
       + '<p><input type="file" id="hubfile" accept=".json,application/json">' + (pendingImport ? ' <span class="muted small" id="imp-kept">Using the file chosen before the client switch: ' + esc(pendingImport.name) + "</span>" : "") + '</p><div id="imp-sum"></div><p class="note muted" id="imp-msg" hidden></p>'
       + (prev ? '<div class="actions"><button class="btn sm" id="restore">Restore previous copy (' + esc(prev.release || "?") + ")</button><span class=\"muted small\">seed " + esc(prev.seed_version || "?") + ", replaced " + esc(new Date(prev.replaced_at).toLocaleString()) + "</span></div>" : '<p class="note muted">No previous copy is kept yet; the first import keeps the current one.</p>');
-    const restore = $("#restore");
+    const restore = $("#restore", el);
     if (restore) restore.onclick = async () => {
       if (!confirm("Restore the previous copy? The current one is kept in its place, so this can be undone the same way.")) return;
       restore.disabled = true; say("#imp-msg", "Restoring…");
@@ -824,7 +825,7 @@
         pendingImport = null; fillLog(); await mountClient(c);
       };
     };
-    $("#hubfile").addEventListener("change", async e => {
+    $("#hubfile", el).addEventListener("change", async e => {
       const file = e.target.files && e.target.files[0]; $("#imp-sum").innerHTML = ""; say("#imp-msg", "");
       if (!file) return;
       let raw; try { raw = JSON.parse(await file.text()); } catch (x) { return say("#imp-msg", "Not a JSON file: " + x.message, "warn"); }
