@@ -24,8 +24,30 @@ Terminal lines assume the repo is at `~/Desktop/threaded-site` and the switch-ov
 
 ## Part 1: before the day
 
-Set these up ahead of time; none of them changes the live site. Allow a working afternoon,
-plus waiting time for DNS. Each step says how to check it.
+Set these up ahead of time; none of them changes the live site. Each step says how to check it.
+
+How long, from the rehearsal (the machine part of the same steps took under a minute; the
+estimates below are dashboard time for a first pass, without the waiting):
+
+| Step | Minutes |
+| --- | --- |
+| 1 project, organisation, plan | 15 |
+| 2 auth settings and the hook | 10 |
+| 3 eight SQL files and the check query | 15 |
+| 4 and 5 first admin, first client | 7 |
+| 6 local preview | 10 |
+| 7 Resend and DNS (plus minutes to hours waiting for verification) | 20 |
+| 8 Turnstile | 10 |
+| 9 redirect addresses | 5 |
+| 10 old passwords retired | 10 |
+| 11 Legacy's sign-in emails | 5 |
+| 12 live entry and the check script | 10 |
+| 13 authenticator | 5 |
+| 14 Legacy's hub file: compose, copy block, import, settings | 25 |
+| 15 n8n credential and one test write | 15 |
+
+About two and three-quarter hours of work: a working afternoon, with the DNS wait inside it if
+step 7 is done first. Part 2, the day itself, is about twenty minutes plus the Pages cache.
 
 ### 1. The live project, in its own organisation
 
@@ -131,7 +153,8 @@ project from your machine before the merge, make one uncommitted edit:
 
 1. In `supabase/project.json`, add `"localhost"` to `projects.live.hosts` (do not commit this).
 2. Serve the switch-over branch: `cd ~/Desktop/threaded-site && git checkout claude/switchover-n7lh8e && python3 -m http.server 8000`.
-3. Open http://localhost:8000/workspace. The tag reads "Client workspace", no banner. Sign in as
+3. Open http://localhost:8000/workspace.html (Python's server needs the extension; GitHub Pages
+   serves both `/workspace` and `/workspace.html`). The tag reads "Client workspace", no banner. Sign in as
    the admin from step 4. The Viewing picker shows the client from step 5 and the Dashboard says
    "Nothing here yet".
 4. When done with Part 1, `git checkout -- supabase/project.json` to drop the edit.
@@ -195,10 +218,13 @@ is the one outside script the Workspace loads; with no site key, none.
 **Authentication** → **URL Configuration**:
 
 - Site URL: `https://threadedautomation.com/workspace`
-- Redirect URLs, one per line: `https://threadedautomation.com/workspace`,
-  `https://www.threadedautomation.com/workspace`, `http://localhost:8000/workspace`.
+- Redirect URLs, one per line: `https://threadedautomation.com/workspace*`,
+  `https://www.threadedautomation.com/workspace*`, `http://localhost:8000/workspace*`.
 
-Check: a reset email requested from the preview lands on `localhost:8000/workspace#…type=recovery`.
+The page asks for the reset link to come back to the address it was opened from, so the `*`
+covers both `/workspace` and `/workspace.html` (Supabase matches these entries as patterns).
+
+Check: a reset email requested from the preview lands on `localhost:8000/workspace.html#…type=recovery`.
 
 ### 10. Every old password is retired
 
