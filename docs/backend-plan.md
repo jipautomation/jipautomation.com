@@ -201,6 +201,16 @@ to Demo left the Northwind channel. The check script proves a builder's tick is 
 the Demo user and visible to the admin, and that `rpc/rls_auto_enable` is refused signed out
 and signed in (17 browser checks, 55 regression checks, all green).
 
+Follow-up fixes after a bug sweep (same session): the workspace runs as an app shell so ticks
+and live updates keep the scroll position; a locked account is signed out with the lock message
+within a minute, on the next refused read, or on reload (the page asks for a fresh token and the
+hook refuses it); `0005_no_self_lock.sql` adds a trigger so an admin cannot lock their own row,
+and the Users panel hides that button; a password-reset link can only set a password; the
+shared store writes only the items the user clicked, so two viewers changing ticks within a
+second no longer undo each other; a refused write says so in the checklist note; the session
+refresh retries on network errors and signs out with a plain message when refused or expired;
+enrolling an authenticator re-reads the factor list first; the top bar wraps on phones.
+
 Not proven here, because this container cannot reach the project: that Supabase Realtime
 accepts the publishable key on the WebSocket URL and delivers `postgres_changes` under these
 policies (the page shows "live updates unavailable" with the server's reason if not); that

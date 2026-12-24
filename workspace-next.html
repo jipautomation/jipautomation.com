@@ -53,6 +53,10 @@
   body.ws-open .ws#dash .ui .main{position:relative;height:auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
   @media (max-width:860px){
     body.ws-open .ws#dash .ui .side{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));bottom:0;height:auto}
+    /* The top bar must never set the main column's width: let it wrap, and let the client picker shrink. */
+    .ws .top{flex-wrap:wrap;row-gap:6px;min-width:0}
+    .ws .top .pick{flex-basis:100%;min-width:0}
+    .ws .top select{max-width:100%;min-width:0}
   }
 </style>
 </head>

@@ -15,8 +15,11 @@
   "use strict";
   const CFG = Object.assign({
     url: "https://pubdptxwqkffvmptmtmk.supabase.co",
-    key: "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy"
+    key: "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy",
+    checkEvery: 60000    /* how often a signed-in page re-checks that its account is still active */
   }, window.WS_NEXT_CONFIG || {});
+  const LOCKED_MSG = "This account is locked. Contact Threaded Automation to have it unlocked.";
+  const RECOVERY = "ws-next-recovery";   /* set while a password-reset link is being used */
   const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client";
   const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
   const WS_PAGES = { dashboard: "Dashboard", metrics: "Metrics", support: "Support", settings: "Settings" };
@@ -59,7 +62,7 @@
     return { ok: res.ok, status: res.status, json, text, headers: res.headers };
   }
   const auth = (p, o) => call("/auth/v1" + p, o);
-  const rest = (t, q, o) => call("/rest/v1/" + t + (q ? "?" + q : ""), o);
+  const rest = async (t, q, o) => { const r = await call("/rest/v1/" + t + (q ? "?" + q : ""), o); if ((r.status === 401 || r.status === 403) && session && me) accountCheck(); return r; };
   const rows = r => (Array.isArray(r.json) ? r.json : []);
 
   async function signIn(email, password) {
@@ -67,15 +70,54 @@
     if (!r.ok) throw new Error(errMsg(r));
     save(fromTokenResponse(r.json));
   }
-  async function refresh() {
+  /* Refresh the session. A refusal (4xx) ends the session with a plain message: the lock message
+     when the hook refused it, otherwise "session ended". A network error or 5xx is retried with
+     backoff until the token has actually expired; only then is the user signed out. */
+  let refreshing = null, refreshTries = 0;
+  function refresh() { if (!refreshing) refreshing = doRefresh().finally(() => { refreshing = null; }); return refreshing; }
+  async function doRefresh() {
     if (!session || !session.refresh_token) return;
-    const r = await auth("/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: session.refresh_token }, token: CFG.key });
-    if (!r.ok) { save(null); render(); throw new Error(errMsg(r)); }
-    save(fromTokenResponse(r.json));
-    rtToken();
+    const mine = session.refresh_token;
+    let r = null;
+    try { r = await auth("/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: mine }, token: CFG.key }); } catch (e) { r = null; }
+    if (!session || session.refresh_token !== mine) return;             /* signed out or refreshed meanwhile */
+    if (r && r.ok) { refreshTries = 0; save(fromTokenResponse(r.json)); rtToken(); return; }
+    if (r && r.status >= 400 && r.status < 500) {                        /* refused for good */
+      const m = errMsg(r); const locked = /locked/i.test(m);
+      await signOut(locked ? (m.length > 20 ? m : LOCKED_MSG) : "Your session has ended. Sign in again.");
+      throw new Error(m);
+    }
+    const expired = session.expires_at && session.expires_at * 1000 < Date.now();
+    if (expired) { await signOut("Your session expired while the connection was down. Sign in again."); throw new Error("expired"); }
+    const wait = Math.min(60000, 5000 * Math.pow(2, refreshTries++));  /* 5 s, 10 s, 20 s, 40 s, 60 s... */
+    if (refreshTimer) clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh().catch(() => { }), wait);
+    throw new Error("refresh failed, retrying in " + Math.round(wait / 1000) + " s");
   }
+  /* The account may have been locked or removed since sign-in. The database refuses every read
+     for a locked user, so a refused read, zero profile rows, or the periodic timer asks for a fresh
+     token: the hook refuses a locked account with its own message, and the user is signed out with it. */
+  let checking = null, checkTimer = null;
+  function accountCheck() {
+    if (!session || checking) return checking || Promise.resolve(false);
+    checking = (async () => {
+      try { await refresh(); return false; }        /* a refusal has already signed the user out */
+      catch (e) { return !session; }
+      finally { checking = null; }
+    })();
+    return checking;
+  }
+  async function accountStillActive() {
+    if (!session || !me) return;
+    const r = await rest("profiles", "select=user_id&user_id=eq." + me.user.id).catch(() => null);
+    if (r && r.ok && rows(r).length === 0) accountCheck();
+  }
+  function startAccountChecks() { stopAccountChecks(); checkTimer = setInterval(accountStillActive, CFG.checkEvery); }
+  function stopAccountChecks() { if (checkTimer) clearInterval(checkTimer); checkTimer = null; }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && me) accountStillActive(); });
   async function signOut(msg) {
-    if (session) { try { await auth("/logout", { method: "POST", body: {} }); } catch (e) { } }
+    const had = session; session = null;                               /* nothing after this point may reuse the token */
+    if (had) { try { await call("/auth/v1/logout", { method: "POST", body: {}, token: had.access_token }); } catch (e) { } }
+    try { sessionStorage.removeItem(RECOVERY); } catch (e) { }
     save(null); unmount(); render(msg ? { notice: msg } : null);
   }
   async function getUser() { const r = await auth("/user"); if (!r.ok) throw new Error(errMsg(r)); return r.json; }
@@ -124,7 +166,8 @@
     showApp(shell("Set a new password", "<p>Choose a new password of at least 12 characters.</p>"
       + '<label>New password<input name="p1" type="password" autocomplete="new-password" minlength="12" required></label>'
       + '<label>Again<input name="p2" type="password" autocomplete="new-password" minlength="12" required></label>'
-      + '<button class="btn primary" type="submit">Save password</button>'));
+      + '<button class="btn primary" type="submit">Save password</button>'
+      + '<p class="note"><a href="#cancel" id="cancel">Cancel and sign out</a></p>'));
     const f = $("#f");
     f.addEventListener("submit", async e => {
       e.preventDefault();
@@ -134,6 +177,7 @@
       if (!r.ok) return showErr(errMsg(r));
       await signOut("Password saved. Sign in with it.");
     });
+    $("#cancel").addEventListener("click", e => { e.preventDefault(); signOut("Password not changed. Sign in with your current one, or request a new link."); });
   }
 
   function viewChallenge(factor) {
@@ -208,7 +252,7 @@
      them in localStorage). The merge rule is the loader's: the import's done list, then
      tick rows on top (done=true adds, done=false removes). */
   function makeShared(client, importDone, ticks) {
-    const sh = { client, importDone: importDone.slice(), serverDone: null, listeners: [], dead: false, note: "", pending: null, refetching: false };
+    const sh = { client, importDone: importDone.slice(), serverDone: null, listeners: [], dead: false, note: "", pending: null, refetching: false, touched: new Set(), refused: "" };
     const merge = rows => { const d = new Set(sh.importDone); rows.forEach(t => { if (t.done) d.add(t.item_id); else d.delete(t.item_id); }); return d; };
     sh.serverDone = merge(ticks);
     const emit = () => {
@@ -228,7 +272,8 @@
       sh.refetching = false; if (sh.pending) { sh.pending = false; refetch(); }
     };
     sh.refetch = refetch;
-    sh.noteFor = () => RT.status === "live" ? "Ticks are shared live with everyone on this workspace. Notes stay in this browser."
+    sh.noteFor = () => sh.refused ? "Your last tick was not saved: " + sh.refused + " Reload the page, or sign in again. Notes stay in this browser."
+      : RT.status === "live" ? "Ticks are shared live with everyone on this workspace. Notes stay in this browser."
       : RT.status === "error" ? "Ticks are saved to the database. Live updates are unavailable here" + (RT.why ? " (" + RT.why + ")" : "") + "; reload to see others' ticks. Notes stay in this browser."
       : "Ticks are saved to the database. Connecting for live updates… Notes stay in this browser.";
     const docs = {
@@ -236,15 +281,22 @@
         onSnapshot(cb) { sh.listeners.push(cb); setTimeout(() => { if (!sh.dead) cb({ exists: true, data: () => ({ done: [...sh.serverDone] }) }); }, 0); return () => { sh.listeners = sh.listeners.filter(f => f !== cb); }; },
         async set(val) {
           if (sh.dead) return;
-          const want = new Set((val && val.done) || []), have = sh.serverDone;
-          const changes = [];
-          want.forEach(id => { if (!have.has(id)) changes.push({ client_id: client.id, item_id: id, done: true, ticked_by: me.user.id }); });
-          have.forEach(id => { if (!want.has(id)) changes.push({ client_id: client.id, item_id: id, done: false, ticked_by: me.user.id }); });
+          /* hub.js hands over its whole done list 700 ms after a click. Only the items the user
+             actually clicked (recorded by the change listener in mountClient) are written, with the
+             state this list gives them. Diffing the whole list against the server would turn another
+             viewer's change that arrived in between into something this user "undid". */
+          const want = new Set((val && val.done) || []);
+          const ids = [...sh.touched]; sh.touched.clear();
+          const changes = ids.map(id => ({ client_id: client.id, item_id: id, done: want.has(id), ticked_by: me.user.id }));
           if (!changes.length) return;
           const r = await rest("checklist_ticks", "on_conflict=client_id,item_id", { method: "POST", body: changes, headers: { Prefer: "resolution=merge-duplicates,return=minimal" } });
-          if (r.status === 401 || r.status === 403) { const e = new Error("not granted"); e.code = "not_granted"; refetch(); throw e; }
-          if (!r.ok) { const e = new Error(errMsg(r)); e.code = "error"; refetch(); throw e; }
-          sh.serverDone = want;
+          if (!r.ok) {
+            sh.refused = (r.status === 401 || r.status === 403) ? "the database refused it (your access may have changed)." : errMsg(r) + ".";
+            syncNote(); refetch();
+            const e = new Error(sh.refused); e.code = (r.status === 401 || r.status === 403) ? "not_granted" : "error"; throw e;
+          }
+          sh.refused = "";
+          changes.forEach(c => { if (c.done) sh.serverDone.add(c.item_id); else sh.serverDone.delete(c.item_id); });
         }
       }
     };
@@ -328,6 +380,8 @@
            shim is installed per client and torn down before the next one. */
         shared = makeShared(client, b.hub.importDone, b.ticks);
         const sh = shared;
+        const hv = $("#hubView");
+        if (hv && !hv.dataset.tickListener) { hv.dataset.tickListener = "1"; hv.addEventListener("change", e => { const cb = e.target; if (cb && cb.matches && cb.matches("input[type=checkbox][data-id]") && shared) shared.touched.add(cb.dataset.id); }, true); }
         window.claude = { use: cap => Promise.resolve(cap === "db" && shared === sh ? sh.db : null) };
         JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => { refreshCounts(); syncNote(); } });
         rtSubscribe(client.id, () => sh.refetch(), () => syncNote());
@@ -340,14 +394,21 @@
   async function mountWorkspace(user) {
     const profR = await rest("profiles", "select=*&user_id=eq." + user.id);
     const prof = rows(profR)[0];
-    if (!prof) { showApp('<div class="panel"><p>No profile row is visible for this user. Was seed 0002 run?</p><p><button class="btn sm" id="out">Sign out</button></p></div>'); $("#out").onclick = () => signOut(); return; }
+    if (!prof) {
+      /* Either the account is locked (every read is refused) or it has no profile yet. A fresh token
+         tells them apart: the hook refuses a locked account with its own message, and accountCheck
+         then signs the user out with it. */
+      if (await accountCheck()) return;
+      if (!session) return;
+      showApp('<div class="panel"><p>This account is not set up yet. Contact Threaded Automation to have it added to a workspace.</p><p><button class="btn sm" id="out">Sign out</button></p></div>'); $("#out").onclick = () => signOut(); return;
+    }
     const clR = await rest("clients", "select=*&order=name.asc");
     me = { user, profile: prof, role: prof.role, clients: rows(clR) };
     dash.innerHTML = $("#wsTemplate").innerHTML;
     if (!isBuilder()) $$("[data-builder-only]", dash).forEach(el => el.remove());
     if (me.role === "admin") dash.dataset.admin = "1"; else { delete dash.dataset.admin; $$("[data-admin-only]", dash).forEach(el => el.remove()); }
     fillUser(dash);
-    app.hidden = true; dash.hidden = false; document.body.classList.add("ws-open"); lastPage = null;
+    app.hidden = true; dash.hidden = false; document.body.classList.add("ws-open"); lastPage = null; startAccountChecks();
     /* Which client to show: a client or builder has exactly one; an admin picks, and the pick is remembered for the tab. */
     let client = null;
     if (me.role === "admin") {
@@ -365,7 +426,7 @@
   }
   /* The checklist page prints hub.js's own saving note, written for another host; replace it with ours. */
   function syncNote() { const el = $("#hubView .savenote"); if (el && shared) el.textContent = shared.noteFor(); }
-  function unmount() { closeMenu(); teardownShared(); me = null; cur = null; hubState = "none"; lastPage = null; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; document.body.classList.remove("ws-open"); history.replaceState(null, "", location.pathname); }
+  function unmount() { closeMenu(); stopAccountChecks(); teardownShared(); me = null; cur = null; hubState = "none"; lastPage = null; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; document.body.classList.remove("ws-open"); history.replaceState(null, "", location.pathname); }
 
   function hubMessage(title, text) { return '<div class="page"><h1>' + esc(title) + '</h1><p class="muted">' + esc(text) + "</p></div>"; }
   const viewCtx = () => ({ metrics: cur ? cur.metrics : [], settings: cur ? cur.client : null, clientName: cur && cur.client ? cur.client.short_name || cur.client.name : "" });
@@ -425,15 +486,20 @@
     const users = await rest("profiles", "select=user_id,display_name,role,locked,client_id&order=display_name");
     const cname = id => { const c = me.clients.find(x => x.id === id); return c ? c.short_name || c.name : "—"; };
     h += '<div class="panel" id="users"><div class="ph"><h4>Users (admin)</h4></div><table class="plain"><tr><th>User</th><th>Role</th><th>Client</th><th>Locked</th><th></th></tr>'
-      + rows(users).map(u => "<tr><td>" + esc(u.display_name || u.user_id.slice(0, 8)) + "</td><td>" + esc(u.role) + "</td><td>" + esc(cname(u.client_id)) + "</td><td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + '</td><td><button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button></td></tr>").join("")
+      + rows(users).map(u => "<tr><td>" + esc(u.display_name || u.user_id.slice(0, 8)) + "</td><td>" + esc(u.role) + "</td><td>" + esc(cname(u.client_id)) + "</td><td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + "</td><td>" + (u.user_id === me.user.id ? '<span class="muted">you</span>' : '<button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button>") + "</td></tr>").join("")
       + '</table><p class="err" id="users-err" hidden></p><p class="note muted">Lock is enforced in the database: a locked user gets no new token and sees no rows.</p></div>';
     box.innerHTML = h; box.hidden = false;
     const mfaErr = m => { const e = $("#mfa-err"); if (e) { e.textContent = m; e.hidden = !m; } };
     const enrol = $("#enrol");
     if (enrol) enrol.onclick = async () => {
       enrol.disabled = true; mfaErr("");
-      for (const f of (user.factors || []).filter(f => f.status !== "verified")) await auth("/factors/" + f.id, { method: "DELETE" });
-      const r = await auth("/factors", { method: "POST", body: { factor_type: "totp", friendly_name: "Authenticator", issuer: "Threaded Automation" } });
+      /* The factor list from sign-in time is stale once an enrolment was abandoned in this session:
+         re-read it, remove every unverified factor, then enrol. A name clash is retried once. */
+      const clearUnverified = async () => { const u = await auth("/user"); for (const f of ((u.ok && u.json.factors) || user.factors || []).filter(f => f.status !== "verified")) await auth("/factors/" + f.id, { method: "DELETE" }); };
+      const enrolOnce = () => auth("/factors", { method: "POST", body: { factor_type: "totp", friendly_name: "Authenticator", issuer: "Threaded Automation" } });
+      await clearUnverified();
+      let r = await enrolOnce();
+      if (!r.ok && r.status === 422) { await clearUnverified(); r = await enrolOnce(); }
       if (!r.ok) { mfaErr(errMsg(r)); enrol.disabled = false; return; }
       const fac = r.json, totp = fac.totp || {};
       /* What Supabase actually sends as the ready-made QR, for the record (the page no longer uses it). */
@@ -475,9 +541,13 @@
     if (hp.get("access_token") && hp.get("type") === "recovery") {
       save({ access_token: hp.get("access_token"), refresh_token: hp.get("refresh_token"), expires_at: Number(hp.get("expires_at")) || (Math.floor(Date.now() / 1000) + Number(hp.get("expires_in") || 3600)), user: null });
       history.replaceState(null, "", location.pathname);
+      try { sessionStorage.setItem(RECOVERY, "1"); } catch (e) { }
       return viewSetPassword();
     }
     if (!load()) { unmount(); return viewSignIn(opts); }
+    /* A reset link is a one-time sign-in. Until a new password is saved, this tab may only set one. */
+    let recovering = false; try { recovering = sessionStorage.getItem(RECOVERY) === "1"; } catch (e) { }
+    if (recovering) { unmount(); return viewSetPassword(); }
     if (session.expires_at && session.expires_at * 1000 < Date.now() + 5000) { try { await refresh(); } catch (e) { unmount(); return viewSignIn({ error: e.message }); } }
     let user;
     try { user = await getUser(); } catch (e) { save(null); unmount(); return viewSignIn({ error: e.message }); }
