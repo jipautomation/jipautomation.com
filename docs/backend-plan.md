@@ -338,8 +338,8 @@ commit, proven on a throwaway copy of `main`: after merge and revert the tree is
 to `main` and the old page, its sign-in table and the encrypted file are served again.
 
 Project choice by host: `supabase/project.json` holds a `dev` entry (real) and a `live` entry
-(placeholders until the live project exists; the page refuses to run on a placeholder with a
-plain message). The page reads the file at load and picks `live` only for
+(filled in once the live project existed; until then the page refused to run on the
+placeholder with a plain message). The page reads the file at load and picks `live` only for
 `threadedautomation.com` and `www.`; everywhere else (localhost, previews) it is `dev`. The
 check script takes `--project dev|live`. CAPTCHA (Cloudflare Turnstile) and the mail sender
 are wired behind that file and off until a site key or sender is set: with a key, the widget

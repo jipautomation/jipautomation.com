@@ -16,7 +16,8 @@ Where things live:
   database-backed page `workspace.html`, removes the old sign-in table, the encrypted hub file,
   `assets/hub.js` and `tools/hub-keys.mjs`, and keeps `tools/hub-compose.mjs`. It reaches `main`
   only when you merge it. Until then GitHub Pages serves the old site.
-- `supabase/project.json`: the dev entry (real) and the live entry (placeholders until Part 1, step 12).
+- `supabase/project.json`: the dev entry and the live entry, both real (URL and publishable key only;
+  the live CAPTCHA site key and mail sender are still empty, steps 7 and 8).
 
 Terminal lines assume the repo is at `~/Desktop/threaded-site` and the switch-over branch is checked out there.
 
@@ -254,23 +255,24 @@ content as readable by anyone who had or guesses one of those passwords.
 
 ### 12. The live entry in `supabase/project.json`
 
-Project Settings → **API Keys**: copy the **Publishable** key (`sb_publishable_…`), never the secret
-one. In `supabase/project.json` → `projects.live`: `url` = `https://<project id>.supabase.co`,
-`publishable_key`, `captcha.site_key` (step 8), `mail.from` (step 7). Commit on the switch-over branch:
+Done: the live URL and publishable key are in the file on both branches, and the page picks them
+on `threadedautomation.com` and `www.`. Two values are still empty and come later: `captcha.site_key`
+(step 8) and `mail.from` (step 7). When you have them, edit `projects.live` on the work branch and
+commit; the switch-over branch is rebuilt from it:
 
 ```bash
-cd ~/Desktop/threaded-site && git checkout claude/switchover-n7lh8e && git add supabase/project.json && git commit -m "Live project: URL, publishable key, CAPTCHA site key, mail sender" && git push
+cd ~/Desktop/threaded-site && git checkout claude/determined-ride-n7lh8e && git add supabase/project.json && git commit -m "Live project: CAPTCHA site key, mail sender" && git push
 ```
 
-Check: the local preview (with `localhost` in the live hosts, uncommitted) now signs in against
-the live project. And the check script against the live project, with your admin password and
-your authenticator code when prompted:
+Check: the local preview (step 6) signs in against the live project. And the check script against
+the live project, with your admin password and your authenticator code when prompted:
 
 ```bash
 node tools/backend-check.mjs YOUR.EMAIL@EXAMPLE.COM --project live
 ```
 
-Expect "All checks passed". It creates and deletes one probe client and writes nothing else.
+Expect "Project live at https://pbcmxqvtlzuqfknabpdd.supabase.co" and "All checks passed". It creates
+and deletes one probe client and writes nothing else.
 
 ### 13. Your authenticator
 
@@ -281,14 +283,24 @@ editor can delete the factor (`delete from auth.mfa_factors where user_id = '<yo
 
 ### 14. Legacy's real hub file
 
-1. Compose it as today from the private source folder: `node tools/hub-compose.mjs …` (its header
-   says the arguments). The private sections are trimmed on the way; the admin page trims again on import.
-2. Add a `copy` block to `model` in the composed file, so the wording the live page shows today
-   keeps showing for Legacy. These are the exact strings from today's `assets/hub.js`; set the
-   contact address to your current mailbox:
+1. Keep Legacy's source files outside the repo, say in `~/Desktop/legacy-hub/`: `hub_model.json`,
+   `checklist_data.json`, and `legacy-copy.json` from step 2. Compose from there, writing the
+   result there too, so nothing of Legacy's ever sits in the repo:
+
+```bash
+cd ~/Desktop/threaded-site && node tools/hub-compose.mjs legacy ~/Desktop/legacy-hub/hub_model.json ~/Desktop/legacy-hub/checklist_data.json --copy ~/Desktop/legacy-hub/legacy-copy.json --out ~/Desktop/legacy-hub/legacy-hub.json
+```
+
+   Add `--done ~/Desktop/legacy-hub/ticks.json` if you have the hub's live ticks (`{"done":[...]}`),
+   and `--seed <version>` to name the seed yourself (default: today's date and the release). The
+   private sections are trimmed on the way; the admin page trims again on import. Check: the
+   command prints "Wrote …/legacy-hub.json — <release> …", and `git status` shows nothing new.
+2. `legacy-copy.json` is the wording the live page shows today, so it keeps showing for Legacy.
+   These are the exact strings from today's `assets/hub.js`, with the contact address set to the
+   current mailbox. Save this as the whole file:
 
 ```json
-"copy": {
+{
   "lifecycle_nav": "Deal Lifecycle",
   "lifecycle_eyebrow": "Deal lifecycle",
   "lifecycle_title": "From sales order to funded — Ken's stages, Legacy's documents",
@@ -302,20 +314,24 @@ editor can delete the factor (`delete from auth.mfa_factors where user_id = '<yo
   "glossary_title": "Ken's words, and the system's",
   "glossary_lede": "Definitions from the Sep 20 call and Melanie's documents first; the build's own terms after.",
   "principal": "Ken",
-  "contact_email": "YOUR.CURRENT.MAILBOX@threadedautomation.com"
+  "contact_email": "threadedautomation@gmail.com"
 }
 ```
 
    The note is plain text now (the old page had two links in it, which the copy block does not carry).
-3. On the local preview's admin page, Viewing = Legacy: Settings → **Import hub file** → choose the
-   composed file → read the summary (release, counts, what was trimmed) → **Confirm import**.
+   The same block pasted into `hub_model.json` as a top-level `"copy"` key works too; `--copy` wins
+   where both name a key.
+3. On the local preview's admin page, Viewing = Legacy: Settings → **Import hub file** → choose
+   `~/Desktop/legacy-hub/legacy-hub.json` → read the summary (release, counts, what was trimmed) →
+   **Confirm import**.
    Check: the Dashboard and the Build Hub pages show Legacy's content; Deal Lifecycle, People and
    Glossary read as they do on the live site today; Inputs Needed's "Reply by email" goes to your
    current mailbox.
 4. Settings → Client settings: minutes per document, rates, build cost, run cost, go-live date.
    Settings → Dashboard status: what is happening now, next gate, waiting on whom.
 5. Nothing from this step ever goes near the dev project. The composed file stays in the private
-   folder (`supabase/import/` is ignored by git if you use `tools/hub-to-sql.mjs` instead).
+   folder. (If you prefer SQL to the admin page, `tools/hub-to-sql.mjs legacy ~/Desktop/legacy-hub/legacy-hub.json`
+   writes into `supabase/import/`, which git ignores.)
 
 ### 15. n8n
 
