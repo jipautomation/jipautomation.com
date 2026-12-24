@@ -347,7 +347,7 @@
     if (!isBuilder()) $$("[data-builder-only]", dash).forEach(el => el.remove());
     if (me.role === "admin") dash.dataset.admin = "1"; else { delete dash.dataset.admin; $$("[data-admin-only]", dash).forEach(el => el.remove()); }
     fillUser(dash);
-    app.hidden = true; dash.hidden = false;
+    app.hidden = true; dash.hidden = false; document.body.classList.add("ws-open"); lastPage = null;
     /* Which client to show: a client or builder has exactly one; an admin picks, and the pick is remembered for the tab. */
     let client = null;
     if (me.role === "admin") {
@@ -365,10 +365,14 @@
   }
   /* The checklist page prints hub.js's own saving note, written for another host; replace it with ours. */
   function syncNote() { const el = $("#hubView .savenote"); if (el && shared) el.textContent = shared.noteFor(); }
-  function unmount() { closeMenu(); teardownShared(); me = null; cur = null; hubState = "none"; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; history.replaceState(null, "", location.pathname); }
+  function unmount() { closeMenu(); teardownShared(); me = null; cur = null; hubState = "none"; lastPage = null; if (window.JipHub && JipHub.reset) JipHub.reset(); dash.hidden = true; dash.innerHTML = ""; document.body.classList.remove("ws-open"); history.replaceState(null, "", location.pathname); }
 
   function hubMessage(title, text) { return '<div class="page"><h1>' + esc(title) + '</h1><p class="muted">' + esc(text) + "</p></div>"; }
   const viewCtx = () => ({ metrics: cur ? cur.metrics : [], settings: cur ? cur.client : null, clientName: cur && cur.client ? cur.client.short_name || cur.client.name : "" });
+  /* Scrolling rule: the main pane goes to the top only when the page changes. A re-render of the
+     same page (a tick, a live update, a metrics period button) keeps the reader's place. */
+  let lastPage = null;
+  const mainPane = () => $("#dashUi .main");
   function wsRoute() {
     if (!me || dash.hidden) return;
     let page = parseRoute(); const view = $("#view"), hubEl = $("#hubView"), crumb = $("#crumb");
@@ -382,7 +386,7 @@
       if (page === "support") fillEngagement(view);
       if (page === "settings") fillSettings(view);
       if (page === "metrics") $$("[data-period]", view).forEach(b => b.addEventListener("click", () => { metricsPeriod = b.dataset.period; wsRoute(); }));
-      crumb.textContent = WS_PAGES[page]; window.scrollTo(0, 0);
+      crumb.textContent = WS_PAGES[page];
     } else if (hubReady() && JipHub.has(page)) { view.hidden = true; hubEl.hidden = false; JipHub.render(); crumb.textContent = JipHub.titles[page] || "Build Hub"; }
     else if (hubState === "ready") { location.replace("#/dashboard"); return; }
     else {
@@ -392,6 +396,8 @@
         : hubMessage("Build Hub unavailable", "The hub content could not be read. Sign out and back in, or try again in a moment.");
     }
     setActive(page);
+    const navigated = page !== lastPage; lastPage = page;
+    if (navigated && !/[?&]focus=/.test(location.hash)) { const m = mainPane(); if (m) m.scrollTop = 0; }
   }
   function fillEngagement(el) {
     const card = $("#engagement", el); if (!card) return; if (!hubReady()) { card.hidden = true; return; }

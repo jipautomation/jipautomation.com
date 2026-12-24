@@ -35,6 +35,25 @@
   .ws .top select{font:inherit;font-size:.82rem;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-xs);background:var(--surface);color:var(--ink)}
   .ws .top .pick{display:flex;align-items:center;gap:6px;color:var(--ink-3);font-size:.78rem}
   .ws .chart svg rect{transition:opacity .12s}.ws .chart svg rect:hover{opacity:.7}
+  /* App shell. While the workspace is open the document itself never scrolls: the sidebar and the
+     main pane are each their own scroll container, fixed below the 58px site nav. hub.js (which this
+     page must not edit) scrolls the window to the top after every render, including the re-render
+     it does for each tick and each live update; with no document scroll that call does nothing,
+     and the panes keep their place. Page changes scroll the main pane to the top on purpose. */
+  body.ws-open{overflow:hidden}
+  body.ws-open .next-banner{display:none}
+  body.ws-open .ws#dash{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));left:0;right:0;bottom:0;min-height:0;overflow:hidden}
+  /* One grid row the exact height of the shell: a track sized to content would let the panes grow
+     past the shell, and focusing a checkbox would then scroll the (overflow:hidden) shell itself. */
+  body.ws-open .ws#dash .ui{height:100%;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}
+  body.ws-open .ws#dash .ui .side{position:relative;top:auto;height:auto;min-height:0;align-self:stretch;overflow-y:auto;overscroll-behavior:contain}
+  /* position:relative so absolutely positioned descendants (hub.css hides each checkbox input that way)
+     belong to the pane and scroll with it, instead of to the fixed shell, whose overflow they would
+     extend and which focusing one would then scroll. */
+  body.ws-open .ws#dash .ui .main{position:relative;height:auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  @media (max-width:860px){
+    body.ws-open .ws#dash .ui .side{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));bottom:0;height:auto}
+  }
 </style>
 </head>
 <body>
