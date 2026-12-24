@@ -140,10 +140,14 @@ client's `client_data` row. The default output folder, `supabase/import/`, is ig
 a real file is never committed by accident. Session 5's "Import hub file" action reuses
 `tools/hub-trim.mjs` in the browser.
 
-Known limit, to settle at Session 6: `hub.js` still carries Legacy wording in a few page
-headings (the Deal Lifecycle intro, "Ken's" in People and Glossary, WF-08/WF-09/WF-00 in the
-Workflows intro) and a mailto to the old mailbox on the Inputs Needed page. The live copy
-cannot change before switch-over; the replacement reads those strings from `model.meta`.
+Settled in the Session 6 preparation: `assets/hub-next.js` (the renderer the new path loads;
+the live `hub.js` is untouched) reads every client-specific phrase from `model.copy` with a
+neutral default: the Lifecycle nav title, eyebrow, title, lede and note, the Workflows intro,
+the People role source and confirm line, the roles heading, the Glossary title and lede, the
+principal's name (whose inputs get no "for X" chip) and the contact email behind "Reply by
+email" (no address, no link: "Reply to your builder" instead). Northwind's invented copy block
+proves the per-client path; Demo has none and shows the defaults; neither shows a word of
+Legacy's. Legacy's own block, with today's live wording, is in the runbook for the real import.
 
 Data: no real Legacy content in the dev project or in any seed file. The invented client
 "Northwind Cooperage" has every section, key and node kind the real hub has; "Demo Co" is a
@@ -308,24 +312,69 @@ relied on that). Layout, scroll positions and timings matched.
 
 Not proven here: the real reset email and its redirect, the real `recover` rate limit (Supabase
 sends at most a few emails an hour without custom SMTP), and Safari itself as opposed to the
-WebKit engine. Known limits: a second admin's open settings form can overwrite the first's save
-(the form sends every field); a client window keeps the old hub copy until its next load after
-an import (no Realtime on `client_data`, by design: "on reload").
+WebKit engine. Known limit: a client window keeps the old hub copy until its next load after
+an import (no Realtime on `client_data`, by design: "on reload"). The two-admin overwrite
+noted here at the time was fixed in the Session 6 preparation (Part A below).
 
-**Session 6. Switch-over.** Build: mode switch set to the new path only; the USERS table,
-the encrypted file and `tools/hub-keys.mjs` removed. `tools/hub-compose.mjs` stays, so a
-trimmed hub file can still be made on your machine for the import action. README updated.
-Test: full live flow as client and as builder; the old encrypted file URL returns 404.
-By hand: rotate every old password (the old hashes and blob stay in git history); invite
-Legacy's real email; apply the migrations to the live project; import Legacy's real hub
-file through the admin page, signed in to the live project. Pro plan when Legacy goes live.
+**Session 6. Switch-over.** Status: prepared and rehearsed, not switched. Main is
+unchanged and the live site keeps its old sign-in.
+
+Part A, done first: `app.log_admin_action` now checks `app.is_admin()` itself (migration
+`0008_log_guard.sql`, which also moves the three admin functions' "not found" errors from
+code P0002 to P0001, so PostgREST answers 400 rather than 500); a client and a builder are
+refused by the function and by the insert policy, proven by role-switching SQL and by the
+check script. The client settings form sends only the fields that changed, filtered on the
+row's `updated_at`, and refuses a save over a newer row with the time and a Reload form
+button. The chosen import file survives a client switch and is re-summarised for the client
+now picked.
+
+The switch-over change lives on its own branch, `claude/switchover-n7lh8e`: the work branch
+plus one commit that renames `workspace-next.html` to `workspace.html`, removes the USERS
+table and hub decryption from `site.js` (keeping the site-wide half and the hero chart), and
+removes `assets/hub/legacy.enc.json`, `assets/hub.js` and `tools/hub-keys.mjs`.
+`tools/hub-compose.mjs` stays. It reaches `main` only by a merge; the cut is scripted, so the
+branch is rebuilt from any later work commit. Rollback is `git revert -m 1` of the merge
+commit, proven on a throwaway copy of `main`: after merge and revert the tree is identical
+to `main` and the old page, its sign-in table and the encrypted file are served again.
+
+Project choice by host: `supabase/project.json` holds a `dev` entry (real) and a `live` entry
+(placeholders until the live project exists; the page refuses to run on a placeholder with a
+plain message). The page reads the file at load and picks `live` only for
+`threadedautomation.com` and `www.`; everywhere else (localhost, previews) it is `dev`. The
+check script takes `--project dev|live`. CAPTCHA (Cloudflare Turnstile) and the mail sender
+are wired behind that file and off until a site key or sender is set: with a key, the widget
+is drawn under the password and the token travels with sign-in, reset and the admin's
+reset-email action; without one, no outside script loads. Mail is assumed to be Resend over
+custom SMTP; the runbook has the DNS records.
+
+Clean install from empty: migrations 0001 to 0008 in order, no seed, then
+`supabase/setup/first_admin.sql` (one email to replace) and `supabase/setup/new_client.sql`.
+Proven on a local Postgres built from nothing but the auth stub, behind a real PostgREST 13
+and an Auth stand-in that runs the project's own access-token hook: the check script passes
+as the first admin and as a builder with a second user.
+
+Rehearsed end to end on that stack, in Chromium and WebKit, from an empty database: home
+page, first admin, first client, sign-in on `/workspace` with no "next" label, import through
+the admin page (summary first, nothing written before Confirm), authenticator enrolment and
+the code on the next sign-in, status and settings edits, user assignment from the Users table,
+client and builder sign-in, a tick, a password reset by email end to end (old password
+refused), a lock (signed out with the message, fresh sign-in refused by the hook), a second
+client seeing nothing of the first, and a password-only admin token seeing no client rows.
+The machine part takes under a minute; the by-hand part is in `docs/switchover-runbook.md`
+with its own estimates (an afternoon before the day, mostly waiting on DNS; twenty minutes
+plus the Pages cache on the day).
+
+Not rehearsed: Supabase's own Auth server, Realtime (the stand-in has none, so the page's
+"Connecting for live updates" note stays up), real email delivery and the DNS verification,
+Turnstile's real widget, the Pages deploy and its cache, and the dashboard's click paths.
+Still by hand, and only yours: everything on the live project. Pro plan when Legacy goes live.
 
 ## Coexistence until the new path is proven
 
-One mode constant in site.js with three values: today's behaviour; dual (a value with an
-at-sign signs in through Supabase, anything else uses the existing table and encrypted file,
-untouched); Supabase only. Sessions 2 to 5 run in dual mode. Switch-over is one commit;
-rollback is reverting it. Legacy signs in with an email after the switch. The old salted
+As built: the old sign-in in `site.js` and the new one on the unlinked test page never
+shared a line, so no mode constant was needed; the live files stayed identical to `main`
+through Sessions 1 to 6. Switch-over is one merge of the switch-over branch; rollback is
+reverting that merge. Legacy signs in with an email after the switch. The old salted
 hashes and encrypted blob remain in the public repository's history, so the old passwords
 are rotated and the blob's contents are treated as readable by anyone who ever held them.
 
