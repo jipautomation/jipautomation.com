@@ -4,10 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Workspace · Threaded Automation</title>
-<meta name="description" content="Client workspace: build status, approvals, documents and impact numbers.">
-<meta name="robots" content="noindex">
-<meta property="og:title" content="Workspace · Threaded Automation">
-<meta property="og:description" content="Client workspace: build status, approvals, documents and impact numbers.">
+<meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#FAFAF7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#09090B" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
@@ -16,6 +13,85 @@
 <link rel="stylesheet" href="/assets/site.css?v=202610142300">
 <link rel="stylesheet" href="/assets/hub.css?v=202610142300">
 <script>try{var t=localStorage.getItem('jip-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
+<style>
+  /* Test page only. Not linked from the site. Everything below is extra to site.css and hub.css. */
+  .ws-wrap{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+  .ws-wrap .signin{margin:48px auto}
+  .ws .ws-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+  .ws table.plain{width:100%;border-collapse:collapse;font-size:.82rem}
+  .ws table.plain th,.ws table.plain td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  .ws table.plain th{font-weight:500;color:var(--ink-3)}
+  .ws table.plain td.num{font-family:var(--f-mono);text-align:right}
+  .ws .qr{width:200px;height:200px;display:block;background:#fff;border-radius:8px;margin:8px 0}
+  .ws .qr svg{width:100%;height:100%;display:block}
+  .ws code{font-family:var(--f-mono);font-size:12px;word-break:break-all}
+  .ws .ok{color:var(--ok,#1a7f4b)}
+  .ws .warn{color:var(--warn,#a1620a)}
+  .ws .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .ws form.inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  .ws form.inline input{max-width:160px}
+  .ws .muted{color:var(--ink-3)}
+  /* Admin page panels */
+  .ws .panel.wide{grid-column:1/-1}
+  .ws .ws-grid>.panel{min-width:0}
+  .ws #imp .btn,.ws #imp input[type=file]{white-space:normal;text-align:left;max-width:100%}
+  .ws .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 14px;margin-top:8px}
+  .ws .fields label{display:grid;gap:4px;font-size:.78rem;color:var(--ink-3);min-width:0}
+  .ws .fields input,.ws .fields textarea,.ws .fields select{font:inherit;font-size:.86rem;color:var(--ink);background:var(--surface);border:1px solid var(--line-2,var(--line));border-radius:var(--r-xs,6px);padding:7px 10px;width:100%;min-width:0;box-sizing:border-box}
+  .ws .fields textarea{resize:vertical;min-height:64px}
+  .ws .fields .actions{grid-column:1/-1}
+  .ws .scrollx{overflow-x:auto;max-width:100%}
+  .ws table.plain select{font:inherit;font-size:.8rem;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);max-width:140px}
+  .ws table.plain td.actions{display:flex;gap:6px;flex-wrap:wrap;margin:0}
+  .ws .note.ok{color:var(--ok,#1a7f4b)}.ws .note.warn{color:var(--warn,#a1620a)}
+  .ws .small{font-size:.76rem}
+  .ws .top select{font:inherit;font-size:.82rem;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-xs);background:var(--surface);color:var(--ink)}
+  .ws .top .pick{display:flex;align-items:center;gap:6px;color:var(--ink-3);font-size:.78rem}
+  .ws .chart svg rect{transition:opacity .12s}.ws .chart svg rect:hover{opacity:.7}
+  /* App shell. While the workspace is open the document itself never scrolls: the sidebar and the
+     main pane are each their own scroll container, fixed below the 58px site nav. hub.js (which this
+     page must not edit) scrolls the window to the top after every render, including the re-render
+     it does for each tick and each live update; with no document scroll that call does nothing,
+     and the panes keep their place. Page changes scroll the main pane to the top on purpose. */
+  body.ws-open{overflow:hidden}
+  body.ws-open .ws#dash{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));left:0;right:0;bottom:0;min-height:0;overflow:hidden}
+  /* One grid row the exact height of the shell: a track sized to content would let the panes grow
+     past the shell, and focusing a checkbox would then scroll the (overflow:hidden) shell itself. */
+  body.ws-open .ws#dash .ui{height:100%;min-height:0;grid-template-rows:minmax(0,1fr);overflow:hidden}
+  body.ws-open .ws#dash .ui .side{position:relative;top:auto;height:auto;min-height:0;align-self:stretch;overflow-y:auto;overscroll-behavior:contain}
+  /* position:relative so absolutely positioned descendants (hub.css hides each checkbox input that way)
+     belong to the pane and scroll with it, instead of to the fixed shell, whose overflow they would
+     extend and which focusing one would then scroll. */
+  body.ws-open .ws#dash .ui .main{position:relative;height:auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  /* Sidebar toggle (desktop only; phones keep the drawer). Collapsed, the sidebar becomes a 56px
+     icon rail: icons with their names as tooltips and accessible labels, counts and group labels
+     hidden, Sign out still in the rail. The main column takes the freed width. */
+  .ws .top .sidetoggle{display:inline-flex;align-items:center;justify-content:center;width:30px;height:28px;padding:0;margin-right:4px;color:var(--ink-2)}
+  .ws .top .sidetoggle svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .ws .top .sidetoggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (min-width:861px){
+    body.ws-open .ws#dash .ui{transition:grid-template-columns .18s ease}
+    /* class name chosen not to collide with site.css's marketing ".rail" grid */
+    body.ws-open .ws#dash .ui.nav-collapsed{grid-template-columns:56px minmax(0,1fr)}
+    .ws .ui .side.nav-collapsed{padding-inline:8px}
+    .ws .ui .side.nav-collapsed .lbl,.ws .ui .side.nav-collapsed .cnt,.ws .ui .side.nav-collapsed .grp,.ws .ui .side.nav-collapsed .who span{display:none}
+    .ws .ui .side.nav-collapsed a{justify-content:center;padding:9px 0}
+    .ws .ui .side.nav-collapsed a svg{width:17px;height:17px}
+    .ws .ui .side.nav-collapsed .who{justify-content:center;padding:8px 0}
+  }
+  @media (prefers-reduced-motion:reduce){body.ws-open .ws#dash .ui{transition:none}}
+  /* Project Map: the diagram scrolls inside its card; the card may not widen the pane. */
+  #hubView .page,#hubView .mapwrap,#hubView .mapcard{min-width:0}
+  @media (max-width:1100px){#hubView .mapwrap{grid-template-columns:minmax(0,1fr)}}
+  @media (max-width:860px){
+    .ws .top .sidetoggle{display:none}
+    body.ws-open .ws#dash .ui .side{position:fixed;top:calc(58px + env(safe-area-inset-top,0px));bottom:0;height:auto}
+    /* The top bar must never set the main column's width: let it wrap, and let the client picker shrink. */
+    .ws .top{flex-wrap:wrap;row-gap:6px;min-width:0}
+    .ws .top .pick{flex-basis:100%;min-width:0}
+    .ws .top select{max-width:100%;min-width:0}
+  }
+</style>
 </head>
 <body>
 <nav class="nav" aria-label="Site">
@@ -31,29 +107,15 @@
   </div>
 </nav>
 <main id="workspace">
-  <div class="ws-signin wrap" id="signinWrap">
-    <div class="glow" aria-hidden="true"></div>
-    <div class="flow" aria-hidden="true"></div>
-    <form class="signin" id="signin" novalidate>
-      <span class="tag"><svg viewBox="0 0 24 24"><path d="M3 12h7V3H3zM14 21h7v-9h-7zM14 3v5h7V3zM3 16v5h7v-5z"/></svg>Client workspace</span>
-      <h2>Sign in</h2>
-      <p>Your build status, approvals, documents and impact numbers, in one place.</p>
-      <label>Username<input id="s-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-      <label>Password<input id="s-pass" name="password" type="password" autocomplete="current-password" required></label>
-      <p class="err" id="s-err" role="alert" hidden>That username or password wasn't found for this workspace.</p>
-      <button class="btn primary" id="s-btn" type="submit">Sign in</button>
-      <p class="note">Access is by invitation. Need an account? Email carson@threadedautomation.com.</p>
-    </form>
-  </div>
-
+  <div class="ws-wrap" id="app" aria-live="polite"><p class="muted">Loading…</p></div>
   <div class="ws" id="dash" hidden></div>
 </main>
 
-<!-- The workspace shell is only stamped into the page after a successful sign-in. -->
+<!-- The workspace shell, stamped into #dash after sign-in. Same layout as the live workspace.html. -->
 <template id="wsTemplate">
     <div class="ui" id="dashUi">
       <aside class="side" id="side" aria-label="Workspace sections">
-        <div class="who"><i data-ws-initials></i><span data-ws-name></span><span class="role" data-ws-role hidden>Admin</span></div>
+        <div class="who"><i data-ws-initials></i><span data-ws-name></span><span class="role" data-ws-role hidden></span></div>
         <a href="#/dashboard" data-page="dashboard"><svg viewBox="0 0 24 24"><path d="M3 12h7V3H3zM14 21h7v-9h-7zM14 3v5h7V3zM3 16v5h7v-5z"/></svg>Dashboard</a>
         <a href="#/metrics" data-page="metrics"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15v-4M12 15V8M16 15v-6"/></svg>Metrics</a>
         <a href="#/ken" data-page="ken"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Inputs Needed<span class="cnt" data-count="ken"></span></a>
@@ -65,17 +127,17 @@
         <a href="#/data" data-page="data"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 10h18M9 5v14"/></svg>Data Model<span class="cnt" data-count="data"></span></a>
         <a href="#/glossary" data-page="glossary"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5V4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/></svg>Glossary<span class="cnt" data-count="glossary"></span></a>
         <a href="#/people" data-page="people"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></svg>People &amp; Roles</a>
-        <div class="grp" data-admin-only>Builder</div>
-        <a href="#/checklist" data-page="checklist" data-admin-only><svg viewBox="0 0 24 24"><path d="M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>Checklist<span class="cnt" data-count="checklist"></span></a>
-        <a href="#/gotchas" data-page="gotchas" data-admin-only><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>Gotchas<span class="cnt" data-count="gotchas"></span></a>
-        <a href="#/home" data-page="home" data-admin-only><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></svg>Build notes</a>
+        <div class="grp" data-builder-only>Builder</div>
+        <a href="#/checklist" data-page="checklist" data-builder-only><svg viewBox="0 0 24 24"><path d="M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>Checklist<span class="cnt" data-count="checklist"></span></a>
+        <a href="#/gotchas" data-page="gotchas" data-builder-only><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>Gotchas<span class="cnt" data-count="gotchas"></span></a>
+        <a href="#/home" data-page="home" data-builder-only><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></svg>Build notes</a>
         <div class="grp">Account</div>
         <a href="#/support" data-page="support"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>Support</a>
         <a href="#/settings" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</a>
         <a href="#" class="signout" data-signout><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</a>
       </aside>
       <div class="main">
-        <div class="top"><button type="button" class="btn sm menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false">☰ Menu</button><span class="crumb" id="crumb">Dashboard</span><span>·</span><span data-ws-name></span><span class="sp"></span></div>
+        <div class="top"><button type="button" class="btn sm menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false">☰ Menu</button><button type="button" class="btn sm sidetoggle" id="sideToggle" aria-label="Hide navigation" title="Hide navigation" aria-expanded="true" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><span class="crumb" id="crumb">Dashboard</span><span>·</span><span data-ws-client></span><span class="sp"></span><label class="pick" data-admin-only hidden>Viewing <select id="clientPick" aria-label="Client to view"></select></label></div>
         <div class="body" id="view"></div>
         <div class="hub" id="hubView" hidden></div>
       </div>
@@ -88,12 +150,12 @@
               <div class="ph"><h4>Get in touch</h4><span class="pill run">One business day</span></div>
               <p class="note" style="margin:0">One reply within one business day. Say what you need and roughly how urgent it is.</p>
               <div class="kv">
-                <div class="r"><span>Email</span><b>carson@threadedautomation.com</b></div>
+                <div class="r"><span>How</span><b>The contact form on the site</b></div>
                 <div class="r" style="border:0"><span>Break-fix response</span><b>Within 1 business day</b></div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <a class="btn sm primary" href="mailto:carson@threadedautomation.com?subject=Change%20request%20%C2%B7%20workspace">Request a change</a>
-                <a class="btn sm" href="mailto:carson@threadedautomation.com?subject=Problem%20report%20%C2%B7%20workspace">Report a problem</a>
+                <a class="btn sm primary" href="/#contact">Request a change</a>
+                <a class="btn sm" href="/#contact">Report a problem</a>
               </div>
             </div>
             <div class="panel" id="engagement" hidden>
@@ -123,25 +185,28 @@
           </div>
           <div class="row2">
             <div class="panel">
-              <div class="ph"><h4>Account</h4></div>
+              <div class="ph"><h4>Account</h4><span class="pill run" data-ws-rolename></span></div>
               <div class="kv">
-                <div class="r"><span>Username</span><b data-ws-user></b></div>
-                <div class="r"><span>Workspace</span><b data-ws-name></b></div>
-                <div class="r" style="border:0"><span>Role</span><b data-ws-rolename></b></div>
+                <div class="r"><span>Email</span><b data-ws-email></b></div>
+                <div class="r"><span>Workspace</span><b data-ws-client></b></div>
+                <div class="r"><span>Role (profile row)</span><b data-ws-rolename></b></div>
+                <div class="r"><span>Role (token claim)</span><b data-ws-claim></b></div>
+                <div class="r"><span>Locked</span><b data-ws-locked></b></div>
+                <div class="r" style="border:0"><span>Assurance level</span><b data-ws-aal></b></div>
               </div>
               <div><button type="button" class="btn sm" data-signout>Sign out</button></div>
             </div>
             <div class="panel">
-              <div class="ph"><h4>Workspace</h4></div>
-              <div class="kv">
-                <div class="r"><span>Reviewers</span><b>—</b></div>
-                <div class="r"><span>Review emails from</span><b>—</b></div>
-                <div class="r"><span>Exception owner</span><b>—</b></div>
-                <div class="r" style="border:0"><span>Data export</span><b>—</b></div>
-              </div>
+              <div class="ph"><h4>Rows this account can see</h4><button type="button" class="btn sm" id="reload">Refresh counts</button></div>
+              <table class="plain" id="counts"><tr><th>Table</th><th style="text-align:right">Rows</th></tr></table>
+              <p class="note muted">Counted by the Data API under this account's token. Anyone signed out sees 0 everywhere.</p>
             </div>
           </div>
+          <div id="admin-panels" class="ws-grid" hidden></div>
 </template>
-<script src="/assets/site.js?v=202610142300"></script>
+<script src="/assets/qr.js"></script>
+<script src="/assets/hub-trim.js"></script>
+<script src="/assets/ws-next-views.js"></script>
+<script src="/assets/ws-next.js"></script>
 </body>
 </html>

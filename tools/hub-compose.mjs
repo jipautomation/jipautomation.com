@@ -11,13 +11,17 @@
        and a seed version is stamped so browsers drop their local copy of older ticks.
 
    Usage:
-     node tools/hub-compose.mjs <hub> <hub_model.json> <checklist_data.json> [--done <ticks.json>] [--seed <version>]
-     node tools/hub-compose.mjs <hub> --page <saved Build Hub page.html> [--done <ticks.json>] [--seed <version>]
+     node tools/hub-compose.mjs <hub> <hub_model.json> <checklist_data.json> [--done <ticks.json>] [--seed <version>] [--copy <copy.json>] [--out <file>]
+     node tools/hub-compose.mjs <hub> --page <saved Build Hub page.html> [--done <ticks.json>] [--seed <version>] [--copy <copy.json>] [--out <file>]
    The second form reads the model and checklist out of the published Build Hub page, which
-   embeds both as window.__HUB__. Writes assets/hub/<hub>.plain.json (gitignored).
-   Then: node tools/hub-keys.mjs seal <hub> <user>.
+   embeds both as window.__HUB__. Writes assets/hub/<hub>.plain.json (gitignored), or the
+   file --out names: give a path outside the repo so the client's content never sits in it.
+   --copy merges a JSON object into model.copy: the client-specific wording the Workspace shows
+   (page titles, the People and Glossary intros, the principal's name, the contact address).
+   Then: import the file on the Workspace's admin page (Settings > Import hub file), or
+   node tools/hub-to-sql.mjs <slug> <file> for a SQL file to paste into the SQL editor.
    <ticks.json> is {"done":[...]} as the hub's shared database holds it (collection hub, doc checklist). */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -26,7 +30,7 @@ const args = process.argv.slice(2), opt = {};
 for (let i = args.length - 1; i >= 0; i--) if (args[i].startsWith("--")) { opt[args[i].slice(2)] = args[i + 1]; args.splice(i, 2); }
 const [hub, modelPath, checklistPath] = args;
 if (!hub || !(opt.page || (modelPath && checklistPath))) {
-  console.error("usage: hub-compose.mjs <hub> <hub_model.json> <checklist_data.json> [--done <ticks.json>] [--seed <version>]\n       hub-compose.mjs <hub> --page <hub page.html> [--done <ticks.json>] [--seed <version>]");
+  console.error("usage: hub-compose.mjs <hub> <hub_model.json> <checklist_data.json> [--done <ticks.json>] [--seed <version>] [--copy <copy.json>] [--out <file>]\n       hub-compose.mjs <hub> --page <hub page.html> [--done <ticks.json>] [--seed <version>] [--copy <copy.json>] [--out <file>] [--seed <version>]");
   process.exit(2);
 }
 const read = p => JSON.parse(readFileSync(p, "utf8"));
@@ -64,8 +68,16 @@ if (opt.done) {
 }
 const seed = opt.seed || new Date().toISOString().slice(0, 10) + (model.meta && model.meta.release ? "-" + String(model.meta.release).toLowerCase() : "");
 
+/* Client-specific wording (see assets/hub-next.js COPY_DEFAULTS for the keys). */
+if (opt.copy) {
+  const c = read(opt.copy);
+  if (!c || typeof c !== "object" || Array.isArray(c)) throw new Error("--copy must be a JSON object");
+  model.copy = Object.assign({}, model.copy || {}, c);
+}
+
 const plain = { seed_version: seed, model, checklist, docs: {} };
-const out = join(ROOT, "assets/hub/" + hub + ".plain.json");
+const out = opt.out || join(ROOT, "assets/hub/" + hub + ".plain.json");
+mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(plain, null, 2) + "\n");
 const p2 = checklist.sections.filter(s => String(s.phase || 2) === "2"), t = p2.reduce((n, s) => n + s.items.length, 0), d = p2.reduce((n, s) => n + s.items.filter(it => checklist.done.indexOf(it.id) >= 0).length, 0);
-console.log("Wrote " + out + " — " + (model.meta && model.meta.release) + " of " + (model.meta && model.meta.updated) + ", seed " + seed + ", " + d + " of " + t + " Phase 2 items ticked, " + Buffer.byteLength(JSON.stringify(plain)) + " plaintext bytes. Next: node tools/hub-keys.mjs seal " + hub + " <user>");
+console.log("Wrote " + out + " — " + (model.meta && model.meta.release) + " of " + (model.meta && model.meta.updated) + ", seed " + seed + ", " + d + " of " + t + " Phase 2 items ticked, " + Buffer.byteLength(JSON.stringify(plain)) + " plaintext bytes. Next: import it on the Workspace's admin page (Settings > Import hub file).");

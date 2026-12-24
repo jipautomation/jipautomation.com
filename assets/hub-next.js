@@ -1,4 +1,7 @@
-/* Legacy Build Hub, ported from the Cowork artifact to run inside the Threaded Automation workspace.
+/* Build Hub renderer for the database-backed Workspace (hub-next.js): hub.js with every client-specific
+   phrase read from the client's own hub copy (model.copy) and a neutral default otherwise. Loaded by
+   workspace.html.
+   Originally: Legacy Build Hub, ported from the Cowork artifact to run inside the Threaded Automation workspace.
    Pages render into a container the workspace provides; the workspace owns the sidebar and routing. */
 window.JipHub = (function () {
 "use strict";
@@ -133,7 +136,19 @@ function counts() {
   return { workflows: M.nodes.filter(function (n) { return n.kind === "workflow"; }).length, data: M.nodes.filter(function (n) { return n.kind === "table"; }).length, ken: kenOpen, archive: M.docs.length, gotchas: M.gotchas.length, glossary: M.glossary.length, checklist: shown.map(function (k) { return per[k].d + "/" + per[k].t; }).join(" · ") };
 }
 function clientName() { return (M && M.meta && (M.meta.client_short || (M.meta.org || "").split(" · ")[0])) || "the client"; }
-var TITLES = { home: "Build notes", map: "Project Map", lifecycle: "Deal Lifecycle", workflows: "Workflows", data: "Data Model", checklist: "Checklist", gotchas: "Gotchas", people: "People & Roles", glossary: "Glossary", ken: "Inputs Needed" };
+/* Client-specific wording comes from the hub copy (model.copy, written by the client's hub file); every key has a
+   neutral default, so a client whose file carries none sees nothing of another client's names. */
+var COPY_DEFAULTS = {
+  lifecycle_nav: "Lifecycle", lifecycle_eyebrow: "Lifecycle", lifecycle_title: "From order to done: the stages and their documents",
+  lifecycle_lede: "The stages a piece of work moves through, who owns each, the document it produces and the workflow behind it.",
+  lifecycle_note_title: "More on the lifecycle", lifecycle_note: "",
+  workflows_lede: "Hub-and-spoke: focused workflows call shared services instead of duplicating logic, and nothing writes to a business table without the approval gate saying yes.",
+  people_roles: "the roles the gates and alerts are routed to", people_confirm: "",
+  roles_title: "Roles and gates", glossary_title: "The words used here", glossary_lede: "The client's own terms first; the build's own terms after.",
+  principal: "", contact_email: ""
+};
+function copy(k) { var c = (M && M.copy) || {}; return (c[k] == null || c[k] === "") ? (COPY_DEFAULTS[k] || "") : String(c[k]); }
+var TITLES = { home: "Build notes", map: "Project Map", get lifecycle() { return copy("lifecycle_nav"); }, workflows: "Workflows", data: "Data Model", checklist: "Checklist", gotchas: "Gotchas", people: "People & Roles", glossary: "Glossary", ken: "Inputs Needed" };
 
 /* ---------------- pages ---------------- */
 var P = {};
@@ -292,11 +307,11 @@ P.map.after = function (param, q) {
 
 /* ---- lifecycle ---- */
 P.lifecycle = function () {
-  var h = '<div class="page wide"><div class="pagehead"><p class="eyebrow">Deal lifecycle</p><h1>From sales order to funded — Ken\'s stages, Legacy\'s documents</h1><p class="lede">The STATUS column in Ken\'s SharePoint list was never about delivery. It is the deal moving through lender approval, client signature and funding. Each stage has a document Legacy sends and a workflow that will produce it.</p></div><div class="stages">';
+  var h = '<div class="page wide"><div class="pagehead"><p class="eyebrow">' + esc(copy("lifecycle_eyebrow")) + '</p><h1>' + esc(copy("lifecycle_title")) + '</h1><p class="lede">' + esc(copy("lifecycle_lede")) + '</p></div><div class="stages">';
   M.lifecycle.forEach(function (s, i) {
     h += '<div class="card stage"><span class="idx">' + (i + 1) + "</span>" + (s.code ? '<div class="code">' + esc(s.code) + "</div>" : '<div class="code muted">—</div>') + "<h3>" + esc(s.stage) + '</h3><div class="who">' + esc(s.who) + '</div><p class="note">' + esc(s.note) + "</p>" + (s.docs.length ? '<div class="docs">' + s.docs.map(function (d) { return '<span class="chip kind">' + esc(d) + "</span>"; }).join("") + "</div>" : "") + '<div class="wf">' + esc(s.wf) + "</div></div>";
   });
-  h += '</div><div class="sect"><h2>Two lifecycles, not one</h2><p class="muted" style="max-width:70ch">The <b>deal</b> moves RFLA → NOLA → PRE-FUNDING → InFunding → FINAL and lives on <a href="#/data/lease_master">lease_master</a>. Each <b>order</b> under it has its own document flags — CTAN sent, FCBR sent, PRE-COMMENCE — and its own delivery status, on <a href="#/data/sales_order_header">sales_order_header</a>. Ken\'s <b>TYPE</b> (NEW, CR-1…CR-4, A2A, Cancel &amp; Rollover, NEW + LEASEBACK) describes the deal and is kept as his single list.</p></div></div>';
+  h += '</div>' + (copy("lifecycle_note") ? '<div class="sect"><h2>' + esc(copy("lifecycle_note_title")) + '</h2><p class="muted" style="max-width:70ch">' + esc(copy("lifecycle_note")) + '</p></div>' : '') + '</div>';
   return h;
 };
 
@@ -320,7 +335,7 @@ P.workflows = function (param) {
       '<div class="sect"><h2>What tripped us here</h2>' + ((d.gotchas || []).length ? '<ul class="list">' + d.gotchas.map(function (g) { return "<li>" + esc(g) + "</li>"; }).join("") + "</ul>" : '<p class="empty">Nothing yet.</p>') + "</div>" +
       '<div class="sect card"><div class="in"><h3>Next for this workflow</h3><p style="margin-top:6px">' + esc(d.next || "—") + '</p><p class="small" style="margin-top:10px"><a href="#/map?focus=' + esc(n.id) + '">See it on the map →</a></p></div></div></div>';
   }
-  return '<div class="page wide"><div class="pagehead"><p class="eyebrow">Workflows</p><h1>' + cap(numWord(wfs.length)) + ' small workflows, one job each</h1><p class="lede">Hub-and-spoke: focused workflows call shared services instead of duplicating logic. Nothing writes to a business table without WF-08 saying yes; nothing fails without WF-09 or WF-00 leaving a row.</p></div><div class="cards">' + wfs.map(wfCard).join("") + "</div></div>";
+  return '<div class="page wide"><div class="pagehead"><p class="eyebrow">Workflows</p><h1>' + cap(numWord(wfs.length)) + ' small workflows, one job each</h1><p class="lede">' + esc(copy("workflows_lede")) + '</p></div><div class="cards">' + wfs.map(wfCard).join("") + "</div></div>";
 };
 
 /* ---- data model ---- */
@@ -343,14 +358,14 @@ P.data = function (param) {
 /* ---- people ---- */
 P.people = function () {
   var builders = M.people.filter(function (p) { return /builder/i.test(p.title || ""); }).length, staff = M.people.length - builders;
-  return '<div class="page wide"><div class="pagehead"><p class="eyebrow">People &amp; roles</p><h1>Who touches the system</h1><p class="lede">' + cap(plural(staff, "person").replace(/persons$/, "people")) + ' at ' + esc(clientName()) + ', ' + plural(builders, "builder") + ', and the roles from Ken\'s SOP matrix that the gates and alerts are routed to. The name-to-role mapping is Ken\'s to confirm.</p></div><div class="cards">' +
+  return '<div class="page wide"><div class="pagehead"><p class="eyebrow">People &amp; roles</p><h1>Who touches the system</h1><p class="lede">' + cap(plural(staff, "person").replace(/persons$/, "people")) + ' at ' + esc(clientName()) + ', ' + plural(builders, "builder") + ', and ' + esc(copy("people_roles")) + '.' + (copy("people_confirm") ? ' ' + esc(copy("people_confirm")) : '') + '</p></div><div class="cards">' +
     M.people.map(function (p) { return '<div class="card"><div class="in"><h3>' + esc(p.name) + '</h3><div class="muted small" style="margin-top:2px">' + esc(p.title) + '</div><p style="margin-top:10px;font-size:14px">' + esc(p.role) + '</p><dl class="kv" style="margin-top:10px"><dt>Gates</dt><dd>' + esc(p.gates) + "</dd><dt>Confirmed</dt><dd>" + (p.confirmed === true ? "yes" : esc(p.confirmed)) + "</dd></dl></div></div>"; }).join("") +
-    '</div><div class="sect card"><div class="in"><h3>Roles in Ken\'s SOP matrix</h3><div class="tblwrap" style="margin-top:10px"><table class="t"><thead><tr><th>Role</th><th>Does</th><th>Gates</th><th>Who</th></tr></thead><tbody>' + M.roles.map(function (r) { return "<tr><td><b>" + esc(r.role) + "</b></td><td>" + esc(r.does) + "</td><td>" + esc(r.gates) + "</td><td>" + esc(r.who) + "</td></tr>"; }).join("") + "</tbody></table></div></div></div></div>";
+    '</div><div class="sect card"><div class="in"><h3>' + esc(copy("roles_title")) + '</h3><div class="tblwrap" style="margin-top:10px"><table class="t"><thead><tr><th>Role</th><th>Does</th><th>Gates</th><th>Who</th></tr></thead><tbody>' + M.roles.map(function (r) { return "<tr><td><b>" + esc(r.role) + "</b></td><td>" + esc(r.does) + "</td><td>" + esc(r.gates) + "</td><td>" + esc(r.who) + "</td></tr>"; }).join("") + "</tbody></table></div></div></div></div>";
 };
 
 /* ---- glossary ---- */
 P.glossary = function () {
-  return '<div class="page"><div class="pagehead"><p class="eyebrow">Glossary</p><h1>Ken\'s words, and the system\'s</h1><p class="lede">Definitions from the Sep 20 call and Melanie\'s documents first; the build\'s own terms after.</p></div><div class="searchrow"><input type="search" id="gsearch" placeholder="Search terms…" aria-label="Search glossary"></div><div class="glist card" style="margin-top:14px"><div class="in" id="glist">' + glossaryList("") + "</div></div></div>";
+  return '<div class="page"><div class="pagehead"><p class="eyebrow">Glossary</p><h1>' + esc(copy("glossary_title")) + '</h1><p class="lede">' + esc(copy("glossary_lede")) + '</p></div><div class="searchrow"><input type="search" id="gsearch" placeholder="Search terms…" aria-label="Search glossary"></div><div class="glist card" style="margin-top:14px"><div class="in" id="glist">' + glossaryList("") + "</div></div></div>";
 };
 function glossaryList(q) { q = q.toLowerCase(); var rows = M.glossary.filter(function (g) { return !q || (g.term + " " + g.def).toLowerCase().indexOf(q) >= 0; }); return rows.length ? rows.map(function (g) { return '<div class="g"><b>' + esc(g.term) + '</b><span class="src">' + esc(g.src) + "</span><p>" + esc(g.def) + "</p></div>"; }).join("") : '<p class="empty">No match.</p>'; }
 P.glossary.after = function () { var i = $("#gsearch"); if (i) i.addEventListener("input", function () { $("#glist").innerHTML = glossaryList(i.value); }); };
@@ -410,10 +425,10 @@ P.ken = function (param, q) {
     h += '<div class="sect kengroup"><div class="kenhead"><div><h2>' + esc(g.title) + '</h2><p class="why">' + esc(g.why) + '</p></div><span class="chip kind">' + openN + " open</span></div><div class=\"card\"><div class=\"in\">";
     items.forEach(function (it) {
       var s = stat(it);
-      var mail = "mailto:carson@threadedautomation.com?subject=" + encodeURIComponent("Re: " + it.item) + "&body=" + encodeURIComponent("Question: " + it.item + "\n\nAnswer:\n");
-      h += '<div class="kenrow ' + esc(s.status) + '"><div><div class="item"><i class="urg ' + esc(it.urgency) + '">' + esc(it.urgency) + "</i>" + (it.who && it.who !== "Ken" ? '<span class="chip person">' + esc(it.who) + "</span>" : "") + esc(it.item) + '</div><div class="meta"><b>Unblocks:</b> ' + esc(it.unblocks) + " · since " + esc(it.since) + '</div>' +
+      var mail = copy("contact_email") ? "mailto:" + copy("contact_email") + "?subject=" + encodeURIComponent("Re: " + it.item) + "&body=" + encodeURIComponent("Question: " + it.item + "\n\nAnswer:\n") : "";
+      h += '<div class="kenrow ' + esc(s.status) + '"><div><div class="item"><i class="urg ' + esc(it.urgency) + '">' + esc(it.urgency) + "</i>" + (it.who && it.who !== copy("principal") ? '<span class="chip person">' + esc(it.who) + "</span>" : "") + esc(it.item) + '</div><div class="meta"><b>Unblocks:</b> ' + esc(it.unblocks) + " · since " + esc(it.since) + '</div>' +
         (OPTS.admin ? '<textarea data-note="' + esc(it.id) + '" placeholder="Answer / note…">' + esc(s.note) + '</textarea>' : '') + '</div><div>' +
-        (OPTS.admin ? '<select data-status="' + esc(it.id) + '">' + ["open", "asked", "answered"].map(function (o) { return '<option value="' + o + '"' + (s.status === o ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select>" : '<a class="btn" href="' + mail + '">Reply by email</a>') + "</div></div>";
+        (OPTS.admin ? '<select data-status="' + esc(it.id) + '">' + ["open", "asked", "answered"].map(function (o) { return '<option value="' + o + '"' + (s.status === o ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select>" : (mail ? '<a class="btn" href="' + mail + '">Reply by email</a>' : '<span class="muted small">Reply to your builder</span>')) + "</div></div>";
     });
     h += "</div></div></div>";
   });
@@ -431,7 +446,7 @@ P.ken.after = function () {
       var open = g.items.filter(function (it) { return (st[it.id] || {}).status !== "answered"; });
       if (!open.length) return;
       lines.push(g.title.toUpperCase());
-      open.sort(function (a, b) { return ({ now: 0, soon: 1, later: 2 })[a.urgency] - ({ now: 0, soon: 1, later: 2 })[b.urgency]; }).forEach(function (it, i) { lines.push((i + 1) + ". " + (it.ask || it.item) + (it.who && it.who !== "Ken" ? "  (for " + it.who + ")" : "")); });
+      open.sort(function (a, b) { return ({ now: 0, soon: 1, later: 2 })[a.urgency] - ({ now: 0, soon: 1, later: 2 })[b.urgency]; }).forEach(function (it, i) { lines.push((i + 1) + ". " + (it.ask || it.item) + (it.who && it.who !== copy("principal") ? "  (for " + it.who + ")" : "")); });
       lines.push("");
     });
     var text = lines.join("\n").trim();
