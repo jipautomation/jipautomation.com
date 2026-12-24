@@ -40,7 +40,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cfg = JSON.parse(readFileSync(join(ROOT, "supabase/project.json"), "utf8"));
 const URL_ = (process.env.SUPABASE_URL || cfg.url).replace(/\/$/, "");
 const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || cfg.publishable_key;
-const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks", "input_states"];
+const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks", "input_states", "admin_actions", "client_data_previous"];
+const ADMIN_FUNCS = [["set_client_status", { _client_id: "00000000-0000-0000-0000-000000000000", _status: {} }], ["import_client_data", { _client_id: "00000000-0000-0000-0000-000000000000", _seed_version: "probe", _data: { model: {}, checklist: {} } }], ["restore_client_data", { _client_id: "00000000-0000-0000-0000-000000000000" }]];
 
 const args = process.argv.slice(2), opt = {};
 const FLAGS = new Set(["expect-locked", "expect-mfa-gate"]);
@@ -112,6 +113,7 @@ for (const t of TABLES) {
 }
 /* The event-trigger function behind "RLS on new tables": SECURITY DEFINER, so nobody may call it through the API. */
 const rpcRefused = r => r.status === 401 || r.status === 403 || r.status === 404;
+for (const [fn, args] of ADMIN_FUNCS) { const r = await api("/rest/v1/rpc/" + fn, { method: "POST", body: args }); check(rpcRefused(r), "rpc/" + fn + " refused when signed out (HTTP " + r.status + (rpcRefused(r) ? "" : ": run migration 0007") + ")"); }
 {
   const r = await api("/rest/v1/rpc/rls_auto_enable", { method: "POST", body: {} });
   check(rpcRefused(r), "rpc/rls_auto_enable refused when signed out (HTTP " + r.status + (rpcRefused(r) ? "" : ": run migration 0004") + ")");
@@ -135,7 +137,8 @@ if (expectMfaGate) {
   check((claimsOf(me.token).aal || "aal1") === "aal1", "token is aal1");
   const prof = rows(await rest("profiles", "select=*", { token: me.token }));
   check(prof.length === 1 && prof[0].user_id === me.userId && prof[0].role === "admin", "sees only own profile row, role admin (" + prof.length + " rows)");
-  for (const t of ["clients", "client_data", "metrics_daily", "checklist_ticks", "input_states"]) { const r = await rest(t, "select=*&limit=5", { token: me.token }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status)); }
+  for (const [fn, args] of ADMIN_FUNCS) { const r = await api("/rest/v1/rpc/" + fn, { method: "POST", token: me.token, body: args }); check(rpcRefused(r), "rpc/" + fn + " refused at aal1 (HTTP " + r.status + ")"); }
+  for (const t of ["clients", "client_data", "metrics_daily", "checklist_ticks", "input_states", "admin_actions", "client_data_previous"]) { const r = await rest(t, "select=*&limit=5", { token: me.token }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status)); }
   const ins = await rest("clients", "", { method: "POST", token: me.token, body: { slug: "probe-" + randomUUID().slice(0, 8), name: "probe" }, prefer: "return=representation" });
   check(refused(ins), "creating a client refused at aal1 (HTTP " + ins.status + ")");
   const up = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: me.token, body: { display_name: "probe" }, prefer: "return=representation" });
@@ -277,6 +280,36 @@ if (clientId) {
 if (!admin) {
   const r = await rest("input_states", "", { method: "POST", token: T, body: { client_id: randomUUID(), item_id: "foreign", status: "open", set_by: me.userId }, prefer: "return=representation" });
   check(refused(r), "state for another client refused (HTTP " + r.status + ")");
+}
+
+/* 6. Admin routes: nothing for a client or builder; everything for an admin with the second factor */
+console.log("\nAdmin routes");
+if (!admin) {
+  for (const t of ["admin_actions", "client_data_previous"]) { const r = await rest(t, "select=*&limit=5", { token: T }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status) + " (expect 0)"); }
+  for (const [fn, args] of ADMIN_FUNCS) { const r = await api("/rest/v1/rpc/" + fn, { method: "POST", token: T, body: Object.assign({}, args, { _client_id: clientId || args._client_id }) }); check(rpcRefused(r), "rpc/" + fn + " refused for a " + role + " (HTTP " + r.status + ")"); }
+  if (clientId) {
+    const up = await rest("clients", "id=eq." + clientId, { method: "PATCH", token: T, body: { name: "probe" }, prefer: "return=representation" });
+    check(refused(up) || rows(up).length === 0, role + " cannot edit own client's settings (HTTP " + up.status + ", " + (up.ok ? rows(up).length : 0) + " rows)");
+    const cd = await rest("client_data", "client_id=eq." + clientId, { method: "PATCH", token: T, body: { seed_version: "probe" }, prefer: "return=representation" });
+    check(refused(cd) || rows(cd).length === 0, role + " cannot edit own client's hub copy (HTTP " + cd.status + ", " + (cd.ok ? rows(cd).length : 0) + " rows)");
+  }
+  const pr = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: T, body: { role: "admin" }, prefer: "return=representation" });
+  check(refused(pr) || rows(pr).length === 0, role + " cannot promote self (HTTP " + pr.status + ", " + (pr.ok ? rows(pr).length : 0) + " rows)");
+  const lg = await rest("admin_actions", "", { method: "POST", token: T, body: { actor: me.userId, action: "user.reset_email", detail: {} }, prefer: "return=representation" });
+  check(refused(lg), role + " cannot write the actions log (HTTP " + lg.status + ")");
+  const em = rows(await rest("profiles", "select=user_id,email", { token: T }));
+  check(em.length === 1 && em[0].user_id === me.userId, role + " sees one email: their own (" + em.length + " row(s))");
+} else {
+  const lg = await rest("admin_actions", "select=id,action&order=id.desc&limit=5", { token: T });
+  check(lg.ok, "admin reads the actions log (" + rows(lg).length + " recent entries" + (rows(lg).length ? ": " + rows(lg).map(a => a.action).join(", ") : "") + ")");
+  const pv = await rest("client_data_previous", "select=client_id,seed_version", { token: T });
+  check(pv.ok, "admin reads previous hub copies (" + rows(pv).length + ")");
+  const st = await api("/rest/v1/rpc/set_client_status", { method: "POST", token: T, body: { _client_id: randomUUID(), _status: {} } });
+  check(!refused(st) && (st.status === 400 || st.status === 404) && /No hub is loaded/.test(errText(st) || ""), "admin passes the gate into set_client_status (unknown client answers 'No hub is loaded', HTTP " + st.status + ")");
+  const em = rows(await rest("profiles", "select=user_id,email", { token: T }));
+  check(em.length >= 1 && em.every(p => typeof p.email === "string"), "admin sees every user's email (" + em.length + " rows)");
+  const self = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: T, body: { role: "client" }, prefer: "return=representation" });
+  check(!self.ok && /own admin role/.test(errText(self) || ""), "admin cannot demote self (" + (errText(self) || "HTTP " + self.status) + ")");
 }
 
 if (opt["other-client"]) {

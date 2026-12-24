@@ -239,18 +239,75 @@ policies (the page shows "live updates unavailable" with the server's reason if 
 the shared pooler accepts the custom role `n8n_writer.<project-ref>`; and the actual n8n
 Postgres node run. Each has a by-hand test below.
 
-**Session 5. Admin page.** Build: an admin-only section with a client switcher, an editor
-for status fields and the client settings, a user list with lock, unlock and send-reset, and
-an **Import hub file** action: pick a JSON file (the composed plain hub file, or a saved
-Build Hub page) and replace that client's `client_data`. The import applies the same trims
-`tools/hub-compose.mjs` applies today (journey, deal documents and sources from the client
-removed, document archive emptied, asks section retitled), stamps `seed_version`, and shows
-a summary before writing. The trimming logic is already in `tools/hub-trim.mjs`, shared by
-`tools/hub-to-sql.mjs` and, from this session, the page. (Inputs-needed states and notes
-were moved to the database ahead of this session; see `0006_input_states.sql` above.) Test:
-edit the next gate, reload the client Workspace, see it with
-no deploy; import a file and see the new release; a client user gets nothing on the admin
-route and every write is refused. By hand: none.
+**Session 5. Admin page. Built.** Files: `supabase/migrations/0007_admin.sql`,
+`assets/ws-next.js` (five admin panels on the Settings page), `assets/hub-trim.js` (the trim
+rules as a browser module; `tools/hub-trim.mjs` now re-exports it), `workspace-next.html`,
+`tools/backend-check.mjs` ("Admin routes" section).
+
+What the admin sees, on the Settings page of the test Workspace, for the client picked in
+"Viewing": a **client settings** form (name, short name, manual and reviewer minutes per
+document, loaded hourly rate, build cost, monthly run cost, go-live date), validated in the page
+before any request (numbers with at most two decimals, reviewer no more than manual, a real
+date, name required) and saved with one PATCH on `clients`; a **status** form (now, next, waiting
+on the client, waiting on the builder, "updated" text) saved through `set_client_status`, which
+merges the fields into the hub copy's `model.status` and `model.meta` so the Dashboard and
+Support page show them on the next load; the **users** table with each user's email, role and
+client as controls (own row read-only), Lock/Unlock, and "Send reset email", which calls the
+Auth recover endpoint with the publishable key (no secret) and writes a `user.reset_email`
+entry to the log; **Import hub file**, which parses the chosen JSON in the browser, applies
+`HubTrim.trimHub` (the same trims as `tools/hub-compose.mjs`), stamps `seed_version` when
+the file has none, and shows a summary (release, updated, seed, node and checklist counts with
+added and removed items, inputs-needed count, what the trims removed, how many shared ticks
+and input states belong to items that no longer exist) before Confirm; and the last thirty
+**admin actions**.
+
+Database side (`0007_admin.sql`): `profiles.email`, synced from `auth.users` by trigger so the
+page can show it without the Admin API; the self-lock trigger also refuses an admin's change of
+their own role; `admin_actions` (at, actor, action, client_id, detail) readable by admins only,
+written by SECURITY DEFINER triggers on `clients` and `profiles` (the changed columns, from and
+to) and by the three functions, so a page cannot skip the record, with one narrow insert policy
+for the page's reset-email entry; `client_data_previous`, one kept copy per client;
+`import_client_data(client, seed_version, data)` validates the shape, moves the current copy to
+`client_data_previous` and writes the new one; `restore_client_data(client)` swaps them, so a
+restore is itself undoable; every function is SECURITY INVOKER, refuses with 42501 unless
+`app.is_admin()`, and is not executable by anon. Nothing is written by the page until Confirm.
+Status edits live inside `client_data.data`, so an import brings the file's status and a
+restore brings the old one back.
+
+Not built: **invite a new user**. Supabase's invite and create-user endpoints need the service
+role key, which must never reach the browser. It would take an Edge Function (`invite-user`)
+holding that key as a function secret, checking that the caller's token is an admin at aal2,
+calling `auth.admin.inviteUserByEmail`, then setting the new profile's role and client. The
+Free tier includes Edge Functions, so this is a one-session addition if wanted. Until then a
+user is created in the dashboard (Authentication, Users, Add user) and given a role and client
+in the admin page's Users table.
+
+Proven here: the migration applied twice to a local Postgres; a role-switching SQL test shows
+clients and builders see no log entry and no previous copy, touch no row with a settings or
+profile update, are refused by all three functions and cannot write the log; an enrolled admin
+at aal1 is refused everywhere; an admin at aal2 has every change logged with the old and new
+values, cannot demote or lock their own row, and import then restore swap the two copies.
+In the browser (47 checks against a mock of the Auth and Data APIs): the validation messages,
+the save, the Viewing picker and Metrics assumptions following the new values after a reload;
+the status edit on the admin's Dashboard at once and on a client's Dashboard and Support page
+after a reload; a user changed to builder of Northwind who then opens Northwind with the
+builder pages, and back; a crafted self-demotion refused with the trigger's message; lock,
+unlock and the reset request; the import summary's numbers, nothing written before Confirm,
+Cancel, the import, the checklist and Inputs Needed rendering with orphaned shared rows, a tick
+still saving, Restore and its undo; the log; the pane keeping its scroll position through saves
+with the sidebar open and collapsed; no admin panel, zero admin rows and 403 on every function
+for a client and a builder; and the Demo client seeing only Demo. The check script proves the
+same separation rules through the Data API. The Session 3 and 4 suites, the scroll, fix,
+sidebar and input-states suites (55, 17, 19, 30, 24, 25 checks) still pass, and the key
+behaviours of all of them were also run in WebKit (WebKitGTK through WebDriver, 28 checks):
+the only difference seen is that WebKit scrolls a keyboard-ticked box into view when it was
+already off screen, which Chromium does not; nothing on screen moves in either.
+
+Not proven here: the real reset email and its redirect, the real `recover` rate limit (Supabase
+sends at most a few emails an hour without custom SMTP), and Safari itself as opposed to the
+WebKit engine. Known limits: a second admin's open settings form can overwrite the first's save
+(the form sends every field); a client window keeps the old hub copy until its next load after
+an import (no Realtime on `client_data`, by design: "on reload").
 
 **Session 6. Switch-over.** Build: mode switch set to the new path only; the USERS table,
 the encrypted file and `tools/hub-keys.mjs` removed. `tools/hub-compose.mjs` stays, so a

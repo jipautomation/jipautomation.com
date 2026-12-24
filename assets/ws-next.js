@@ -21,7 +21,8 @@
   const LOCKED_MSG = "This account is locked. Contact Threaded Automation to have it unlocked.";
   const RECOVERY = "ws-next-recovery";   /* set while a password-reset link is being used */
   const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client", SIDE = "ws-next-side";
-  const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
+  const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks", "input_states"];
+  const ADMIN_TABLES = ["admin_actions", "client_data_previous"];
   const WS_PAGES = { dashboard: "Dashboard", metrics: "Metrics", support: "Support", settings: "Settings" };
   const BUILDER_PAGES = { home: 1, checklist: 1, gotchas: 1 };
   const root = document.documentElement, app = document.getElementById("app"), dash = document.getElementById("dash");
@@ -62,6 +63,7 @@
     return { ok: res.ok, status: res.status, json, text, headers: res.headers };
   }
   const auth = (p, o) => call("/auth/v1" + p, o);
+  const rpc = (fn, args) => rest("rpc/" + fn, "", { method: "POST", body: args || {} });
   const rest = async (t, q, o) => { const r = await call("/rest/v1/" + t + (q ? "?" + q : ""), o); if ((r.status === 401 || r.status === 403) && session && me) accountCheck(); return r; };
   const rows = r => (Array.isArray(r.json) ? r.json : []);
 
@@ -395,6 +397,7 @@
       hub.importDone = (d.checklist.done || []).slice();
       hub.importKen = ((d.model.ken_tracker || {}).state || {}).items || {};
     }
+    /* cur.states is read by the admin page's import summary (orphaned states). */
     return { client, hub, ticks: rows(ticks), metrics: rows(metrics), states: rows(states), imported_at: data && data.imported_at };
   }
 
@@ -547,12 +550,10 @@
         ? "<p>Enrolled on " + esc(new Date(verified[0].created_at || Date.now()).toLocaleDateString()) + '. Every sign-in now asks for a code, and admin reads and writes need it.</p><div class="actions"><button class="btn sm" id="unenrol">Remove authenticator</button></div>'
         : '<p>Admin reads and writes will require a code once you enrol.</p><div class="actions"><button class="btn sm primary" id="enrol">Enrol an authenticator</button></div>')
       + '<div id="mfa-body"></div><p class="err" id="mfa-err" hidden></p></div>';
-    const users = await rest("profiles", "select=user_id,display_name,role,locked,client_id&order=display_name");
-    const cname = id => { const c = me.clients.find(x => x.id === id); return c ? c.short_name || c.name : "—"; };
-    h += '<div class="panel" id="users"><div class="ph"><h4>Users (admin)</h4></div><table class="plain"><tr><th>User</th><th>Role</th><th>Client</th><th>Locked</th><th></th></tr>'
-      + rows(users).map(u => "<tr><td>" + esc(u.display_name || u.user_id.slice(0, 8)) + "</td><td>" + esc(u.role) + "</td><td>" + esc(cname(u.client_id)) + "</td><td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + "</td><td>" + (u.user_id === me.user.id ? '<span class="muted">you</span>' : '<button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button>") + "</td></tr>").join("")
-      + '</table><p class="err" id="users-err" hidden></p><p class="note muted">Lock is enforced in the database: a locked user gets no new token and sees no rows.</p></div>';
-    box.innerHTML = h; box.hidden = false;
+    box.innerHTML = h
+      + '<div class="panel wide" id="cs"></div><div class="panel wide" id="st"></div><div class="panel wide" id="users"></div>'
+      + '<div class="panel wide" id="imp"></div><div class="panel wide" id="log"></div>';
+    box.hidden = false;
     const mfaErr = m => { const e = $("#mfa-err"); if (e) { e.textContent = m; e.hidden = !m; } };
     const enrol = $("#enrol");
     if (enrol) enrol.onclick = async () => {
@@ -588,13 +589,214 @@
       const r = await auth("/factors/" + verified[0].id, { method: "DELETE" });
       if (!r.ok) return mfaErr(errMsg(r)); await render();
     };
-    $$("[data-lock]", box).forEach(b => b.onclick = async () => {
-      b.disabled = true;
-      const r = await rest("profiles", "user_id=eq." + b.dataset.lock, { method: "PATCH", body: { locked: b.dataset.to === "true" }, headers: { Prefer: "return=representation" } });
-      const e = $("#users-err");
-      if (!r.ok || !rows(r).length) { e.textContent = r.ok ? "Nothing changed: the database refused the write (admin writes need the second factor once enrolled, and a locked admin cannot write)." : errMsg(r); e.hidden = false; b.disabled = false; return; }
-      wsRoute();
+    fillClientSettings(); fillStatusEditor(); fillUsers(); fillImport(); fillLog();
+  }
+
+  /* ---------- admin page: helpers ---------- */
+  const say = (sel, text, kind) => { const el = $(sel); if (!el) return; el.textContent = text || ""; el.className = "note " + (kind || "muted"); el.hidden = !text; };
+  const when = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  /* A refused write under row-level security is "0 rows", not an error. Name the likely cause. */
+  const REFUSED = "the database refused the write (admin writes need the second factor once an authenticator is enrolled, and a locked admin cannot write).";
+  const clientName = id => { const c = (me && me.clients || []).find(x => x.id === id); return c ? c.short_name || c.name : "—"; };
+  const num2 = v => { const t = String(v == null ? "" : v).trim(); if (t === "") return null; if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return NaN; return Number(t); };
+
+  /* 1. Client settings: the clients row of the client picked in "Viewing". */
+  function fillClientSettings() {
+    const el = $("#cs"); if (!el) return; const c = cur && cur.client;
+    if (!c) { el.innerHTML = '<div class="ph"><h4>Client settings</h4></div><p class="muted">No client to edit. Create one in the SQL editor first.</p>'; return; }
+    const F = [["name", "Name", "text", c.name], ["short_name", "Short name", "text", c.short_name], ["manual_minutes_per_doc", "Manual minutes per document", "num", c.manual_minutes_per_doc], ["reviewer_minutes_per_doc", "Reviewer minutes per document", "num", c.reviewer_minutes_per_doc],
+      ["loaded_hourly_rate", "Loaded hourly rate ($)", "num", c.loaded_hourly_rate], ["build_cost", "Build cost ($)", "num", c.build_cost], ["monthly_run_cost", "Monthly run cost ($)", "num", c.monthly_run_cost], ["go_live_date", "Go-live date", "date", c.go_live_date]];
+    el.innerHTML = '<div class="ph"><h4>Client settings · ' + esc(c.name) + '</h4><span class="muted small">' + esc(c.slug) + '</span></div>'
+      + '<form id="csf" class="fields">' + F.map(f => '<label><span>' + esc(f[1]) + '</span><input name="' + f[0] + '" type="' + (f[2] === "date" ? "date" : "text") + '"' + (f[2] === "num" ? ' inputmode="decimal"' : "") + ' value="' + esc(f[3] == null ? "" : f[3]) + '"' + "></label>").join("")
+      + '<div class="actions"><button class="btn sm primary" type="submit">Save settings</button></div></form><p class="note muted" id="cs-msg" hidden></p>'
+      + '<p class="note muted">Numbers are used by the Metrics page the next time it is opened. Saving is recorded in the actions log.</p>';
+    $("#csf").addEventListener("submit", async e => {
+      e.preventDefault(); const f = e.target, patch = {}, bad = [];
+      const name = f.name.value.trim(); if (!name) bad.push("name is required"); else if (name.length > 120) bad.push("name is longer than 120 characters"); else patch.name = name;
+      const short = f.short_name.value.trim(); if (short.length > 40) bad.push("short name is longer than 40 characters"); else patch.short_name = short || null;
+      for (const k of ["manual_minutes_per_doc", "reviewer_minutes_per_doc", "loaded_hourly_rate", "build_cost", "monthly_run_cost"]) { const v = num2(f[k].value); if (Number.isNaN(v)) bad.push(k.replace(/_/g, " ") + " must be a number with at most two decimals"); else patch[k] = v; }
+      if (patch.manual_minutes_per_doc != null && patch.reviewer_minutes_per_doc != null && patch.reviewer_minutes_per_doc > patch.manual_minutes_per_doc) bad.push("reviewer minutes cannot exceed manual minutes");
+      const d = f.go_live_date.value.trim(); if (d === "") patch.go_live_date = null; else if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d + "T00:00:00Z")) || new Date(d + "T00:00:00Z").toISOString().slice(0, 10) !== d) bad.push("go-live date must be a real date (YYYY-MM-DD)"); else patch.go_live_date = d;
+      if (bad.length) return say("#cs-msg", "Not saved: " + bad.join("; ") + ".", "warn");
+      const btn = f.querySelector("button"); btn.disabled = true; say("#cs-msg", "Saving…");
+      const r = await rest("clients", "id=eq." + c.id, { method: "PATCH", body: patch, headers: { Prefer: "return=representation" } });
+      btn.disabled = false;
+      if (!r.ok) return say("#cs-msg", "Not saved: " + errMsg(r) + ".", "warn");
+      if (!rows(r).length) return say("#cs-msg", "Not saved: " + REFUSED, "warn");
+      const upd = rows(r)[0]; Object.assign(c, upd); const mc = me.clients.find(x => x.id === c.id); if (mc) Object.assign(mc, upd);
+      const pick = $("#clientPick"); if (pick) $$("option", pick).forEach(o => { if (o.value === c.id) o.textContent = c.name; });
+      $$("[data-ws-client]", dash).forEach(x => x.textContent = c.name);
+      say("#cs-msg", "Saved at " + when() + ". The Metrics page uses these values from its next load.", "ok"); fillLog();
     });
+  }
+
+  /* 2. Status editor: the status block of the hub copy, written in place by set_client_status. */
+  function fillStatusEditor() {
+    const el = $("#st"); if (!el) return; const c = cur && cur.client;
+    if (!c || !hubReady()) { el.innerHTML = '<div class="ph"><h4>Dashboard status</h4></div><p class="muted">' + (c ? "No hub is loaded for this client yet. Import one below." : "No client to edit.") + "</p>"; return; }
+    const M = JipHub.model(), st = M.status || {}, meta = M.meta || {};
+    const t = (o, k) => esc(((o || {})[k]) || "");
+    el.innerHTML = '<div class="ph"><h4>Dashboard status · ' + esc(c.name) + '</h4><span class="muted small">release ' + esc(meta.release || "—") + "</span></div>"
+      + '<form id="stf" class="fields">'
+      + '<label><span>Just finished (title)</span><input name="now_title" value="' + t(st.now, "title") + '"></label><label><span>Just finished (detail)</span><input name="now_detail" value="' + t(st.now, "detail") + '"></label>'
+      + '<label><span>Next gate (title)</span><input name="next_title" value="' + t(st.next, "title") + '"></label><label><span>Next gate (detail)</span><input name="next_detail" value="' + t(st.next, "detail") + '"></label>'
+      + '<label><span>Waiting on ' + esc(c.short_name || c.name) + ' (one per line)</span><textarea name="waiting_ken" rows="3">' + esc((st.waiting_ken || []).join("\n")) + "</textarea></label>"
+      + '<label><span>Waiting on the builder (one per line)</span><textarea name="waiting_you" rows="3">' + esc((st.waiting_you || []).join("\n")) + "</textarea></label>"
+      + '<label><span>Shown as "last update"</span><input name="updated" value="' + esc(meta.updated || "") + '" placeholder="Dec 24, 2026"></label>'
+      + '<div class="actions"><button class="btn sm primary" type="submit">Save status</button></div></form><p class="note muted" id="st-msg" hidden></p>'
+      + '<p class="note muted">Shown on the Dashboard and Support pages for this client on their next load. The rest of the hub copy is untouched.</p>';
+    $("#stf").addEventListener("submit", async e => {
+      e.preventDefault(); const f = e.target, bad = [];
+      const lines = v => v.split("\n").map(x => x.trim()).filter(Boolean);
+      const v = k => f[k].value.trim();
+      ["now_title", "next_title"].forEach(k => { if (v(k).length > 200) bad.push(k.replace("_", " ") + " is longer than 200 characters"); });
+      if (!v("next_title")) bad.push("the next gate needs a title");
+      if (v("updated").length > 40) bad.push("last update is longer than 40 characters");
+      if (bad.length) return say("#st-msg", "Not saved: " + bad.join("; ") + ".", "warn");
+      const status = { now: { title: v("now_title"), detail: v("now_detail") }, next: { title: v("next_title"), detail: v("next_detail") }, waiting_ken: lines(f.waiting_ken.value), waiting_you: lines(f.waiting_you.value) };
+      const btn = f.querySelector("button"); btn.disabled = true; say("#st-msg", "Saving…");
+      const r = await rpc("set_client_status", { _client_id: c.id, _status: status, _meta: { updated: v("updated") } });
+      btn.disabled = false;
+      if (!r.ok) return say("#st-msg", "Not saved: " + errMsg(r) + ".", "warn");
+      const out = r.json || {}; if (out.status) M.status = out.status; if (out.meta) M.meta = out.meta;
+      say("#st-msg", "Saved at " + when() + ". Viewers see it on their next load.", "ok"); fillLog();
+    });
+  }
+
+  /* 3. Users: role and client, lock and unlock, send a reset email. Own row stays read-only. */
+  async function fillUsers() {
+    const el = $("#users"); if (!el) return;
+    const r = await rest("profiles", "select=user_id,display_name,email,role,locked,client_id&order=display_name");
+    const list = rows(r); el.dataset.users = JSON.stringify(list.map(u => ({ id: u.user_id, name: u.display_name, email: u.email })));
+    const copts = sel => '<option value=""' + (!sel ? " selected" : "") + '>— none —</option>' + (me.clients || []).map(c => '<option value="' + esc(c.id) + '"' + (c.id === sel ? " selected" : "") + ">" + esc(c.short_name || c.name) + "</option>").join("");
+    const ropts = sel => ["client", "builder", "admin"].map(x => '<option value="' + x + '"' + (x === sel ? " selected" : "") + ">" + x + "</option>").join("");
+    el.innerHTML = '<div class="ph"><h4>Users</h4><span class="muted small">' + list.length + "</span></div>" + (r.ok ? "" : '<p class="note warn">Could not read users: ' + esc(errMsg(r)) + "</p>")
+      + '<div class="scrollx"><table class="plain"><tr><th>User</th><th>Role</th><th>Client</th><th>Locked</th><th></th></tr>'
+      + list.map(u => { const own = u.user_id === me.user.id; return '<tr data-user="' + esc(u.user_id) + '"><td>' + esc(u.display_name || u.user_id.slice(0, 8)) + '<br><span class="muted small">' + esc(u.email || "no email") + "</span></td>"
+        + "<td>" + (own ? esc(u.role) + ' <span class="muted">(you)</span>' : '<select data-role>' + ropts(u.role) + "</select>") + "</td>"
+        + "<td>" + (own ? esc(clientName(u.client_id)) : '<select data-client>' + copts(u.client_id) + "</select>") + "</td>"
+        + "<td>" + (u.locked ? '<span class="warn">yes</span>' : "no") + "</td>"
+        + '<td class="actions" style="margin:0">' + (own ? "" : '<button class="btn sm" data-save hidden>Save</button><button class="btn sm" data-lock="' + esc(u.user_id) + '" data-to="' + (u.locked ? "false" : "true") + '">' + (u.locked ? "Unlock" : "Lock") + "</button>")
+        + (u.email ? '<button class="btn sm" data-reset="' + esc(u.email) + '">Send reset email</button>' : "") + "</td></tr>"; }).join("")
+      + '</table></div><p class="note muted" id="users-msg" hidden></p><p class="note muted">Lock, role and client are enforced in the database: a locked user gets no new token and sees no rows; you cannot lock or demote yourself. The reset email goes through Supabase Auth with the publishable key; no secret is involved. Inviting a new user is not here: it needs the service key behind an Edge Function.</p>';
+    const seen = m => { if (!m) return; const e = $("#users-msg"); e.textContent = m.text; e.className = "note " + m.kind; e.hidden = false; };
+    seen(fillUsers.last); fillUsers.last = null;
+    $$("tr[data-user]", el).forEach(tr => {
+      const id = tr.dataset.user, u = list.find(x => x.user_id === id), save = $("[data-save]", tr);
+      const changed = () => { const rs = $("[data-role]", tr), cs = $("[data-client]", tr); return rs && (rs.value !== u.role || (cs.value || null) !== (u.client_id || null)); };
+      $$("select", tr).forEach(sl => sl.addEventListener("change", () => { save.hidden = !changed(); }));
+      if (save) save.onclick = async () => {
+        save.disabled = true; const body = { role: $("[data-role]", tr).value, client_id: $("[data-client]", tr).value || null };
+        if (body.role !== "admin" && !body.client_id) { save.disabled = false; return say("#users-msg", "Not saved: a client or builder needs a client.", "warn"); }
+        const r2 = await rest("profiles", "user_id=eq." + id, { method: "PATCH", body, headers: { Prefer: "return=representation" } });
+        save.disabled = false;
+        if (!r2.ok) return say("#users-msg", "Not saved: " + errMsg(r2) + ".", "warn");
+        if (!rows(r2).length) return say("#users-msg", "Not saved: " + REFUSED, "warn");
+        fillUsers.last = { text: "Saved at " + when() + ": " + (u.display_name || u.email) + " is now " + body.role + (body.client_id ? " of " + clientName(body.client_id) : "") + ". They see it on their next sign-in or token refresh (within an hour).", kind: "ok" };
+        fillUsers(); fillLog();
+      };
+      const lock = $("[data-lock]", tr);
+      if (lock) lock.onclick = async () => {
+        lock.disabled = true;
+        const r2 = await rest("profiles", "user_id=eq." + id, { method: "PATCH", body: { locked: lock.dataset.to === "true" }, headers: { Prefer: "return=representation" } });
+        if (!r2.ok) { lock.disabled = false; return say("#users-msg", "Not saved: " + errMsg(r2) + ".", "warn"); }
+        if (!rows(r2).length) { lock.disabled = false; return say("#users-msg", "Not saved: " + REFUSED, "warn"); }
+        fillUsers.last = { text: (lock.dataset.to === "true" ? "Locked " : "Unlocked ") + (u.display_name || u.email) + " at " + when() + ".", kind: "ok" };
+        fillUsers(); fillLog();
+      };
+      const reset = $("[data-reset]", tr);
+      if (reset) reset.onclick = async () => {
+        if (!confirm("Send a password-reset email to " + reset.dataset.reset + "?")) return;
+        reset.disabled = true;
+        const redirect = location.origin + location.pathname;
+        const r2 = await auth("/recover?redirect_to=" + encodeURIComponent(redirect), { method: "POST", body: { email: reset.dataset.reset }, token: CFG.key });
+        reset.disabled = false;
+        if (!r2.ok) return say("#users-msg", "Not sent: " + errMsg(r2) + ".", "warn");
+        await rest("admin_actions", "", { method: "POST", body: { actor: me.user.id, action: "user.reset_email", client_id: u.client_id || null, detail: { user_id: id, email: reset.dataset.reset } }, headers: { Prefer: "return=minimal" } });
+        say("#users-msg", "Reset email sent to " + reset.dataset.reset + " at " + when() + ". The link opens this page and only lets them set a new password.", "ok"); fillLog();
+      };
+    });
+  }
+
+  /* 4. Import hub file: parse, trim, summarise, and write only on Confirm. Restore swaps back. */
+  async function fillImport() {
+    const el = $("#imp"); if (!el) return; const c = cur && cur.client;
+    if (!c) { el.innerHTML = '<div class="ph"><h4>Import hub file</h4></div><p class="muted">No client to import into.</p>'; return; }
+    const prevR = await rest("client_data_previous", "select=seed_version,replaced_at,release:data->model->meta->>release&client_id=eq." + c.id);
+    const prev = rows(prevR)[0] || null; const curHub = hubReady() ? JipHub.model() : null, curMeta = (curHub && curHub.meta) || {};
+    el.innerHTML = '<div class="ph"><h4>Import hub file · ' + esc(c.name) + '</h4><span class="muted small">current: ' + esc(curHub ? (curMeta.release || "?") + " · seed " + (cur.hub.seed_version || "?") : "none loaded") + "</span></div>"
+      + '<p>Choose the composed <code>hub.json</code> for this client. The same trims as <code>tools/hub-compose.mjs</code> are applied here, a summary is shown, and nothing is written until you confirm.</p>'
+      + '<p><input type="file" id="hubfile" accept=".json,application/json"></p><div id="imp-sum"></div><p class="note muted" id="imp-msg" hidden></p>'
+      + (prev ? '<div class="actions"><button class="btn sm" id="restore">Restore previous copy (' + esc(prev.release || "?") + ")</button><span class=\"muted small\">seed " + esc(prev.seed_version || "?") + ", replaced " + esc(new Date(prev.replaced_at).toLocaleString()) + "</span></div>" : '<p class="note muted">No previous copy is kept yet; the first import keeps the current one.</p>');
+    const restore = $("#restore");
+    if (restore) restore.onclick = async () => {
+      if (!confirm("Restore the previous copy? The current one is kept in its place, so this can be undone the same way.")) return;
+      restore.disabled = true; say("#imp-msg", "Restoring…");
+      const r = await rpc("restore_client_data", { _client_id: c.id });
+      if (!r.ok) { restore.disabled = false; return say("#imp-msg", "Not restored: " + errMsg(r) + ".", "warn"); }
+      say("#imp-msg", "Restored seed " + ((r.json || {}).seed_version || "") + ". Reloading…", "ok"); fillLog(); await mountClient(c);
+    };
+    $("#hubfile").addEventListener("change", async e => {
+      const file = e.target.files && e.target.files[0]; const sum = $("#imp-sum"); sum.innerHTML = ""; say("#imp-msg", "");
+      if (!file) return;
+      let raw; try { raw = JSON.parse(await file.text()); } catch (x) { return say("#imp-msg", "Not a JSON file: " + x.message, "warn"); }
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return say("#imp-msg", "The file is not a hub object.", "warn");
+      if (!window.HubTrim) return say("#imp-msg", "The trim script did not load; reload the page.", "warn");
+      const report = HubTrim.trimReport(raw), hub = HubTrim.trimHub(raw);
+      if (!hub.seed_version) { const rel = (hub.model.meta && hub.model.meta.release) || "r"; hub.seed_version = new Date().toISOString().slice(0, 10) + "-" + String(rel).toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-page"; }
+      const missing = HubTrim.checkHub(hub);
+      if (missing.length) return say("#imp-msg", "Not imported: the file is missing " + missing.join(", ") + ".", "warn");
+      const m = hub.model, ck = hub.checklist; const items = ck.sections.reduce((n, s) => n + (s.items || []).length, 0);
+      const kenIds = new Set(); (m.ken_tracker.groups || []).forEach(g => (g.items || []).forEach(it => kenIds.add(it.id)));
+      const ckIds = new Set(); ck.sections.forEach(s => (s.items || []).forEach(it => ckIds.add(it.id)));
+      const curCk = hubReady() ? JipHub.checklist() : null, curIds = new Set(); if (curCk) curCk.sections.forEach(s => (s.items || []).forEach(it => curIds.add(it.id)));
+      const curKen = new Set(); if (curHub) (curHub.ken_tracker.groups || []).forEach(g => (g.items || []).forEach(it => curKen.add(it.id)));
+      const added = [...ckIds].filter(id => !curIds.has(id)).length, removed = [...curIds].filter(id => !ckIds.has(id)).length;
+      /* Read the shared rows now rather than from the mount-time bundle: ticks and states change live. */
+      const [tk, stt] = await Promise.all([rest("checklist_ticks", "select=item_id&client_id=eq." + c.id), rest("input_states", "select=item_id&client_id=eq." + c.id)]);
+      const orphanTicks = rows(tk).filter(t => !ckIds.has(t.item_id)).length, orphanStates = rows(stt).filter(t => !kenIds.has(t.item_id)).length;
+      const wf = m.nodes.filter(n => n.kind === "workflow").length, tb = m.nodes.filter(n => n.kind === "table").length;
+      const row = (k, v) => "<tr><td>" + esc(k) + "</td><td>" + v + "</td></tr>";
+      const arrow = (a, b) => esc(a == null ? "—" : a) + (String(a) === String(b) ? "" : " → <b>" + esc(b) + "</b>");
+      sum.innerHTML = '<table class="plain">' + row("File", esc(file.name) + " · " + Math.round(file.size / 1024) + " KB")
+        + row("Release", arrow(curMeta.release, m.meta.release)) + row("Updated", arrow(curMeta.updated, m.meta.updated)) + row("Seed version", arrow(cur.hub ? cur.hub.seed_version : null, hub.seed_version))
+        + row("Nodes", arrow(curHub ? curHub.nodes.length : null, m.nodes.length) + " · " + wf + " workflows, " + tb + " tables")
+        + row("Checklist items", arrow(curCk ? [...curIds].length : null, items) + (curCk ? " · " + added + " added, " + removed + " removed" : ""))
+        + row("Inputs needed items", arrow(curHub ? curKen.size : null, kenIds.size))
+        + row("Trimmed", (report.removed.length ? "removed " + report.removed.join(", ") : "no private sections present") + "; " + report.docEntries + " document archive entries dropped" + (report.archive ? "; " + report.archive + " archive files dropped" : "") + (report.asks.length ? '; asks section titled "' + esc(report.asks[0]) + '"' : ""))
+        + row("Shared data for items that no longer exist", orphanTicks + " tick(s), " + orphanStates + " input state(s) — kept in the database, ignored by the page")
+        + "</table>" + '<div class="actions"><button class="btn sm primary" id="imp-go">Confirm import</button><button class="btn sm" id="imp-cancel">Cancel</button></div>'
+        + '<p class="note muted">Confirming keeps the current copy as the previous one (' + esc(curMeta.release || "none") + ") so one click restores it.</p>";
+      $("#imp-cancel").onclick = () => { sum.innerHTML = ""; e.target.value = ""; };
+      $("#imp-go").onclick = async () => {
+        $("#imp-go").disabled = true; say("#imp-msg", "Importing…");
+        const r = await rpc("import_client_data", { _client_id: c.id, _seed_version: hub.seed_version, _data: { model: hub.model, checklist: hub.checklist, docs: hub.docs || {} } });
+        if (!r.ok) { $("#imp-go").disabled = false; return say("#imp-msg", "Not imported: " + errMsg(r) + ".", "warn"); }
+        say("#imp-msg", "Imported " + esc(m.meta.release || "") + " (seed " + hub.seed_version + "). Previous copy kept" + ((r.json || {}).previous_seed_version ? " (seed " + (r.json || {}).previous_seed_version + ")" : "") + ". Reloading…", "ok");
+        fillLog(); await mountClient(c);
+      };
+    });
+  }
+
+  /* 5. The record of admin actions, newest first. Written by triggers and functions; admins read. */
+  async function fillLog() {
+    const el = $("#log"); if (!el) return;
+    const r = await rest("admin_actions", "select=id,at,actor,action,client_id,detail&order=id.desc&limit=30");
+    let users = []; try { users = JSON.parse(($("#users") || {}).dataset.users || "[]"); } catch (e) { }
+    const who = id => { if (!id) return "system"; if (me.user.id === id) return "you"; const u = users.find(x => x.id === id); return u ? (u.name || u.email || id.slice(0, 8)) : id.slice(0, 8); };
+    const what = a => { const d = a.detail || {}; switch (a.action) {
+      case "client.settings": return "settings: " + Object.keys(d).map(k => k + " " + fmtV(d[k].from) + " → " + fmtV(d[k].to)).join(", ");
+      case "user.update": return "user " + (d.email || (d.user_id || "").slice(0, 8)) + ": " + Object.keys(d).filter(k => k !== "user_id" && k !== "email").map(k => k + " " + fmtV(d[k].from) + " → " + fmtV(d[k].to)).join(", ");
+      case "status.edit": return "status: " + ((d.status_keys || []).concat((d.meta_keys || []).map(k => "meta." + k))).join(", ");
+      case "hub.import": return "imported " + (d.release || "") + " (seed " + (d.seed_version || "") + (d.replaced_seed_version ? ", replaced " + d.replaced_seed_version : "") + ")";
+      case "hub.restore": return "restored " + (d.release || "") + " (seed " + (d.seed_version || "") + ")";
+      case "user.reset_email": return "reset email to " + (d.email || "");
+      default: return a.action; } };
+    const fmtV = v => v == null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);
+    el.innerHTML = '<div class="ph"><h4>Admin actions</h4><span class="muted small">last 30</span></div>' + (r.ok ? "" : '<p class="note warn">Could not read the log: ' + esc(errMsg(r)) + "</p>")
+      + '<div class="scrollx"><table class="plain" id="log-rows"><tr><th>When</th><th>Who</th><th>Client</th><th>What</th></tr>'
+      + rows(r).map(a => "<tr><td class=\"mono small\" style=\"white-space:nowrap\">" + esc(new Date(a.at).toLocaleString()) + "</td><td>" + esc(who(a.actor)) + "</td><td>" + esc(a.client_id ? clientName(a.client_id) : "—") + "</td><td>" + esc(what(a)) + "</td></tr>").join("")
+      + (rows(r).length ? "" : '<tr><td colspan="4" class="muted">Nothing recorded yet.</td></tr>') + "</table></div>";
   }
 
   /* ---------- router ---------- */

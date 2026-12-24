@@ -32,6 +32,20 @@
   .ws form.inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
   .ws form.inline input{max-width:160px}
   .ws .muted{color:var(--ink-3)}
+  /* Admin page panels */
+  .ws .panel.wide{grid-column:1/-1}
+  .ws .next-grid>.panel{min-width:0}
+  .ws #imp .btn,.ws #imp input[type=file]{white-space:normal;text-align:left;max-width:100%}
+  .ws .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 14px;margin-top:8px}
+  .ws .fields label{display:grid;gap:4px;font-size:.78rem;color:var(--ink-3);min-width:0}
+  .ws .fields input,.ws .fields textarea,.ws .fields select{font:inherit;font-size:.86rem;color:var(--ink);background:var(--surface);border:1px solid var(--line-2,var(--line));border-radius:var(--r-xs,6px);padding:7px 10px;width:100%;min-width:0;box-sizing:border-box}
+  .ws .fields textarea{resize:vertical;min-height:64px}
+  .ws .fields .actions{grid-column:1/-1}
+  .ws .scrollx{overflow-x:auto;max-width:100%}
+  .ws table.plain select{font:inherit;font-size:.8rem;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);max-width:140px}
+  .ws table.plain td.actions{display:flex;gap:6px;flex-wrap:wrap;margin:0}
+  .ws .note.ok{color:var(--ok,#1a7f4b)}.ws .note.warn{color:var(--warn,#a1620a)}
+  .ws .small{font-size:.76rem}
   .ws .top select{font:inherit;font-size:.82rem;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-xs);background:var(--surface);color:var(--ink)}
   .ws .top .pick{display:flex;align-items:center;gap:6px;color:var(--ink-3);font-size:.78rem}
   .ws .chart svg rect{transition:opacity .12s}.ws .chart svg rect:hover{opacity:.7}
@@ -194,6 +208,7 @@
           <div id="admin-panels" class="next-grid" hidden></div>
 </template>
 <script src="/assets/qr.js"></script>
+<script src="/assets/hub-trim.js"></script>
 <script src="/assets/ws-next-views.js"></script>
 <script src="/assets/ws-next.js"></script>
 </body>
