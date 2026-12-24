@@ -13,11 +13,37 @@
    seconds. Ken (inputs) states and notes stay in the browser until a later session. */
 (function () {
   "use strict";
-  const CFG = Object.assign({
-    url: "https://pubdptxwqkffvmptmtmk.supabase.co",
-    key: "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy",
-    checkEvery: 60000    /* how often a signed-in page re-checks that its account is still active */
-  }, window.WS_NEXT_CONFIG || {});
+/* Which Supabase project this page talks to is decided by the host it is served from, read from
+     supabase/project.json at load: the "live" entry for the hosts it lists (threadedautomation.com),
+     the "dev" entry everywhere else (localhost, previews). The file holds URLs and publishable keys
+     only. window.WS_NEXT_CONFIG (used by the tests) short-circuits the lookup. */
+  const CFG = Object.assign({ url: "", key: "", project: "", checkEvery: 60000, captcha: null, mail: null }, window.WS_NEXT_CONFIG || {});
+  async function loadConfig() {
+    if (CFG.url && CFG.key) { CFG.project = CFG.project || "override"; return; }
+    let cfg = null; try { const r = await fetch("/supabase/project.json", { cache: "no-store" }); cfg = r.ok ? await r.json() : null; } catch (e) { }
+    const projects = (cfg && cfg.projects) || {}, host = location.hostname.toLowerCase();
+    const isLive = ((projects.live || {}).hosts || []).some(h => String(h).toLowerCase() === host);
+    const name = isLive ? "live" : "dev", pr = projects[name] || {};
+    Object.assign(CFG, { project: name, url: String(pr.url || "").replace(/\/$/, ""), key: String(pr.publishable_key || ""), captcha: pr.captcha || null, mail: pr.mail || null });
+  }
+  function configProblem() {
+    if (!CFG.url || !CFG.key) return "No project is configured for " + location.hostname + " in supabase/project.json.";
+    if (/PLACEHOLDER|GOES[-_]HERE|LIVE-PROJECT-REF/i.test(CFG.url + " " + CFG.key)) return "The " + CFG.project + " entry in supabase/project.json is still a placeholder. Fill in that project's URL and publishable key.";
+    return null;
+  }
+  /* ---------- CAPTCHA (Cloudflare Turnstile): off until the project's config carries a site key ---------- */
+  const captcha = {
+    on: () => !!(CFG.captcha && CFG.captcha.site_key),
+    src: () => (CFG.captcha && CFG.captcha.script) || "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
+    load() { if (window.turnstile) return Promise.resolve(); if (!this._p) this._p = new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = this.src(); sc.async = true; sc.onload = ok; sc.onerror = () => { this._p = null; no(new Error("The CAPTCHA script did not load. Reload and try again.")); }; document.head.appendChild(sc); }); return this._p; },
+    /* Draw the widget into el and resolve with its token. With no site key: nothing is drawn and null comes back at once. */
+    async token(el) {
+      if (!this.on()) return null; await this.load();
+      return new Promise((ok, no) => { el.innerHTML = ""; const box = document.createElement("div"); el.appendChild(box);
+        try { window.turnstile.render(box, { sitekey: CFG.captcha.site_key, callback: t => ok(t), "error-callback": () => no(new Error("The CAPTCHA check failed. Reload and try again.")), "expired-callback": () => no(new Error("The CAPTCHA check expired. Try again.")) }); } catch (e) { no(e); } });
+    },
+    body: (b, t) => (t ? Object.assign(b, { gotrue_meta_security: { captcha_token: t } }) : b)
+  };
   const LOCKED_MSG = "This account is locked. Contact Threaded Automation to have it unlocked.";
   const RECOVERY = "ws-next-recovery";   /* set while a password-reset link is being used */
   const SESSION = "ws-next-session", CLIENT_PICK = "ws-next-client", SIDE = "ws-next-side";
@@ -67,8 +93,8 @@
   const rest = async (t, q, o) => { const r = await call("/rest/v1/" + t + (q ? "?" + q : ""), o); if ((r.status === 401 || r.status === 403) && session && me) accountCheck(); return r; };
   const rows = r => (Array.isArray(r.json) ? r.json : []);
 
-  async function signIn(email, password) {
-    const r = await auth("/token?grant_type=password", { method: "POST", body: { email, password }, token: CFG.key });
+  async function signIn(email, password, captchaToken) {
+    const r = await auth("/token?grant_type=password", { method: "POST", body: captcha.body({ email, password }, captchaToken), token: CFG.key });
     if (!r.ok) throw new Error(errMsg(r));
     save(fromTokenResponse(r.json));
   }
@@ -125,8 +151,10 @@
   async function getUser() { const r = await auth("/user"); if (!r.ok) throw new Error(errMsg(r)); return r.json; }
 
   /* ---------- sign-in views (in #app) ---------- */
+  /* The small tag over the sign-in forms comes from the page (data-ws-tag on body), so the test page can say "next". */
+  const TAG = (document.body && document.body.dataset.wsTag) || "Client workspace";
   function shell(title, inner, note) {
-    return '<div class="ws-signin"><form class="signin" id="f" novalidate><span class="tag">Client workspace · next</span><h2>' + esc(title) + "</h2>" + inner
+    return '<div class="ws-signin"><form class="signin" id="f" novalidate><span class="tag">' + esc(TAG) + '</span><h2>' + esc(title) + "</h2>" + inner
       + '<p class="err" id="err" role="alert" hidden></p>' + (note || "") + "</form></div>";
   }
   function showErr(m) { const e = $("#err"); if (e) { e.textContent = m; e.hidden = false; } }
@@ -136,14 +164,16 @@
     showApp(shell("Sign in", (opts && opts.notice ? '<p class="note ok">' + esc(opts.notice) + "</p>" : "")
       + '<label>Email<input name="email" type="email" autocomplete="username" required></label>'
       + '<label>Password<input name="password" type="password" autocomplete="current-password" required></label>'
+      + '<div class="captcha" id="captcha"></div>'
       + '<button class="btn primary" type="submit">Sign in</button>'
       + '<p class="note"><a href="#forgot" id="forgot">Forgot your password?</a></p>'));
     if (opts && opts.error) showErr(opts.error);
     const f = $("#f");
+    let cap = captcha.token($("#captcha"));   /* resolves null at once while the CAPTCHA is off */
     f.addEventListener("submit", async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; b.textContent = "Checking…";
-      try { await signIn(f.email.value.trim().toLowerCase(), f.password.value); await render(); }
-      catch (x) { showErr(x.message); b.disabled = false; b.textContent = "Sign in"; f.password.value = ""; }
+      try { await signIn(f.email.value.trim().toLowerCase(), f.password.value, await cap); await render(); }
+      catch (x) { showErr(x.message); b.disabled = false; b.textContent = "Sign in"; f.password.value = ""; cap = captcha.token($("#captcha")); }
     });
     $("#forgot").addEventListener("click", e => { e.preventDefault(); viewForgot(); });
   }
@@ -151,15 +181,19 @@
   function viewForgot() {
     showApp(shell("Reset your password", "<p>Enter your email. If it has an account, a link to set a new password is sent to it.</p>"
       + '<label>Email<input name="email" type="email" autocomplete="username" required></label>'
+      + '<div class="captcha" id="captcha"></div>'
       + '<button class="btn primary" type="submit">Send the link</button>'
+      + (CFG.mail && CFG.mail.from ? '<p class="note muted">The email comes from ' + esc(CFG.mail.from) + ". Check the spam folder if it has not arrived in a few minutes.</p>" : "")
       + '<p class="note"><a href="#signin" id="back">Back to sign in</a></p>'));
     const f = $("#f");
+    let cap = captcha.token($("#captcha"));
     f.addEventListener("submit", async e => {
       e.preventDefault(); const b = f.querySelector("button"); b.disabled = true;
       const redirect = location.origin + location.pathname;
-      const r = await auth("/recover?redirect_to=" + encodeURIComponent(redirect), { method: "POST", body: { email: f.email.value.trim().toLowerCase() }, token: CFG.key });
+      let t; try { t = await cap; } catch (x) { showErr(x.message); b.disabled = false; cap = captcha.token($("#captcha")); return; }
+      const r = await auth("/recover?redirect_to=" + encodeURIComponent(redirect), { method: "POST", body: captcha.body({ email: f.email.value.trim().toLowerCase() }, t), token: CFG.key });
       if (r.ok) viewSignIn({ notice: "If that address has an account, the link is on its way. It lands back on this page." });
-      else { showErr(errMsg(r)); b.disabled = false; }
+      else { showErr(errMsg(r)); b.disabled = false; cap = captcha.token($("#captcha")); }
     });
     $("#back").addEventListener("click", e => { e.preventDefault(); viewSignIn(); });
   }
@@ -411,7 +445,7 @@
       const b = await fetchClientBundle(client);
       cur = b;
       if (b.hub) {
-        if (!window.JipHub) await loadScript("/assets/hub.js");
+        if (!window.JipHub) await loadScript("/assets/hub-next.js");
         /* hub.js keeps ticks and notes in localStorage per origin, not per client: clear them when
            the client being viewed changes, so one client's local ticks never show on another. */
         /* Since Session 4 the database is the source of truth for ticks, and localStorage is shared by
@@ -608,8 +642,14 @@
       ["loaded_hourly_rate", "Loaded hourly rate ($)", "num", c.loaded_hourly_rate], ["build_cost", "Build cost ($)", "num", c.build_cost], ["monthly_run_cost", "Monthly run cost ($)", "num", c.monthly_run_cost], ["go_live_date", "Go-live date", "date", c.go_live_date]];
     el.innerHTML = '<div class="ph"><h4>Client settings · ' + esc(c.name) + '</h4><span class="muted small">' + esc(c.slug) + '</span></div>'
       + '<form id="csf" class="fields">' + F.map(f => '<label><span>' + esc(f[1]) + '</span><input name="' + f[0] + '" type="' + (f[2] === "date" ? "date" : "text") + '"' + (f[2] === "num" ? ' inputmode="decimal"' : "") + ' value="' + esc(f[3] == null ? "" : f[3]) + '"' + "></label>").join("")
-      + '<div class="actions"><button class="btn sm primary" type="submit">Save settings</button></div></form><p class="note muted" id="cs-msg" hidden></p>'
-      + '<p class="note muted">Numbers are used by the Metrics page the next time it is opened. Saving is recorded in the actions log.</p>';
+      + '<div class="actions"><button class="btn sm primary" type="submit">Save settings</button><button class="btn sm" type="button" id="cs-reload">Reload form</button></div></form><p class="note muted" id="cs-msg" hidden></p>'
+      + '<p class="note muted">Only the fields you change are sent, and a save is refused if someone else saved first. Numbers are used by the Metrics page the next time it is opened. Saving is recorded in the actions log.</p>';
+    /* What the form was filled from: only fields that differ from this are sent, and the row's updated_at
+       must still match on the server (a PostgREST filter), so a stale form cannot undo another admin's save. */
+    const base = {}; F.forEach(f => { base[f[0]] = f[3] == null ? null : String(f[3]); }); let baseAt = c.updated_at || null;
+    const same = (k, v) => { const b = base[k]; if (v == null || b == null) return v == null && b == null; return /_per_doc$|_rate$|_cost$/.test(k) ? Number(v) === Number(b) : String(v) === String(b); };
+    const refill = async () => { const r = await rest("clients", "select=*&id=eq." + c.id); const row = rows(r)[0]; if (!row) return say("#cs-msg", "Could not reload: " + (r.ok ? "the row is gone" : errMsg(r)) + ".", "warn"); Object.assign(c, row); const mc = me.clients.find(x => x.id === c.id); if (mc) Object.assign(mc, row); fillClientSettings(); say("#cs-msg", "Reloaded the current values at " + when() + ".", "ok"); };
+    $("#cs-reload").onclick = refill;
     $("#csf").addEventListener("submit", async e => {
       e.preventDefault(); const f = e.target, patch = {}, bad = [];
       const name = f.name.value.trim(); if (!name) bad.push("name is required"); else if (name.length > 120) bad.push("name is longer than 120 characters"); else patch.name = name;
@@ -618,15 +658,22 @@
       if (patch.manual_minutes_per_doc != null && patch.reviewer_minutes_per_doc != null && patch.reviewer_minutes_per_doc > patch.manual_minutes_per_doc) bad.push("reviewer minutes cannot exceed manual minutes");
       const d = f.go_live_date.value.trim(); if (d === "") patch.go_live_date = null; else if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d + "T00:00:00Z")) || new Date(d + "T00:00:00Z").toISOString().slice(0, 10) !== d) bad.push("go-live date must be a real date (YYYY-MM-DD)"); else patch.go_live_date = d;
       if (bad.length) return say("#cs-msg", "Not saved: " + bad.join("; ") + ".", "warn");
-      const btn = f.querySelector("button"); btn.disabled = true; say("#cs-msg", "Saving…");
-      const r = await rest("clients", "id=eq." + c.id, { method: "PATCH", body: patch, headers: { Prefer: "return=representation" } });
+      const changed = {}; for (const k of Object.keys(patch)) if (!same(k, patch[k])) changed[k] = patch[k];
+      if (!Object.keys(changed).length) return say("#cs-msg", "Nothing to save: no field changed.", "muted");
+      const btn = f.querySelector("button"); btn.disabled = true; say("#cs-msg", "Saving " + Object.keys(changed).map(k => k.replace(/_/g, " ")).join(", ") + "…");
+      const r = await rest("clients", "id=eq." + c.id + (baseAt ? "&updated_at=eq." + encodeURIComponent(baseAt) : ""), { method: "PATCH", body: changed, headers: { Prefer: "return=representation" } });
       btn.disabled = false;
       if (!r.ok) return say("#cs-msg", "Not saved: " + errMsg(r) + ".", "warn");
-      if (!rows(r).length) return say("#cs-msg", "Not saved: " + REFUSED, "warn");
+      if (!rows(r).length) {
+        /* Zero rows: either the row changed since the form was filled (the updated_at filter matched nothing) or the write was refused. Tell them apart. */
+        const now = rows(await rest("clients", "select=updated_at&id=eq." + c.id))[0];
+        if (now && baseAt && now.updated_at !== baseAt) return say("#cs-msg", "Not saved: these settings were changed at " + new Date(now.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ", after this form was opened (by someone else, or in another window). Click Reload form to see the current values, then make your change again.", "warn");
+        return say("#cs-msg", "Not saved: " + REFUSED, "warn");
+      }
       const upd = rows(r)[0]; Object.assign(c, upd); const mc = me.clients.find(x => x.id === c.id); if (mc) Object.assign(mc, upd);
-      const pick = $("#clientPick"); if (pick) $$("option", pick).forEach(o => { if (o.value === c.id) o.textContent = c.name; });
-      $$("[data-ws-client]", dash).forEach(x => x.textContent = c.name);
-      say("#cs-msg", "Saved at " + when() + ". The Metrics page uses these values from its next load.", "ok"); fillLog();
+      Object.keys(changed).forEach(k => { base[k] = upd[k] == null ? null : String(upd[k]); }); baseAt = upd.updated_at || baseAt;
+      $$("[data-ws-client]", dash).forEach(x => x.textContent = c.name); const opt = $("#clientPick option[value=\"" + c.id + "\"]"); if (opt) opt.textContent = c.name;
+      say("#cs-msg", "Saved " + Object.keys(changed).map(k => k.replace(/_/g, " ")).join(", ") + " at " + when() + ". The Metrics page uses these values from its next load.", "ok"); fillLog();
     });
   }
 
@@ -709,7 +756,8 @@
         if (!confirm("Send a password-reset email to " + reset.dataset.reset + "?")) return;
         reset.disabled = true;
         const redirect = location.origin + location.pathname;
-        const r2 = await auth("/recover?redirect_to=" + encodeURIComponent(redirect), { method: "POST", body: { email: reset.dataset.reset }, token: CFG.key });
+        let t = null; if (captcha.on()) { say("#users-msg", "Complete the CAPTCHA below to send the email."); let box = $("#users-captcha"); if (!box) { box = document.createElement("div"); box.id = "users-captcha"; box.className = "captcha"; $("#users-msg").after(box); } try { t = await captcha.token(box); box.innerHTML = ""; } catch (x) { reset.disabled = false; return say("#users-msg", "Not sent: " + x.message, "warn"); } }
+        const r2 = await auth("/recover?redirect_to=" + encodeURIComponent(redirect), { method: "POST", body: captcha.body({ email: reset.dataset.reset }, t), token: CFG.key });
         reset.disabled = false;
         if (!r2.ok) return say("#users-msg", "Not sent: " + errMsg(r2) + ".", "warn");
         await rest("admin_actions", "", { method: "POST", body: { actor: me.user.id, action: "user.reset_email", client_id: u.client_id || null, detail: { user_id: id, email: reset.dataset.reset } }, headers: { Prefer: "return=minimal" } });
@@ -719,6 +767,7 @@
   }
 
   /* 4. Import hub file: parse, trim, summarise, and write only on Confirm. Restore swaps back. */
+  let pendingImport = null;   /* the chosen hub file ({ name, size, raw }); kept across a client switch and re-summarised for the client now picked */
   async function fillImport() {
     const el = $("#imp"); if (!el) return; const c = cur && cur.client;
     if (!c) { el.innerHTML = '<div class="ph"><h4>Import hub file</h4></div><p class="muted">No client to import into.</p>'; return; }
@@ -726,7 +775,7 @@
     const prev = rows(prevR)[0] || null; const curHub = hubReady() ? JipHub.model() : null, curMeta = (curHub && curHub.meta) || {};
     el.innerHTML = '<div class="ph"><h4>Import hub file · ' + esc(c.name) + '</h4><span class="muted small">current: ' + esc(curHub ? (curMeta.release || "?") + " · seed " + (cur.hub.seed_version || "?") : "none loaded") + "</span></div>"
       + '<p>Choose the composed <code>hub.json</code> for this client. The same trims as <code>tools/hub-compose.mjs</code> are applied here, a summary is shown, and nothing is written until you confirm.</p>'
-      + '<p><input type="file" id="hubfile" accept=".json,application/json"></p><div id="imp-sum"></div><p class="note muted" id="imp-msg" hidden></p>'
+      + '<p><input type="file" id="hubfile" accept=".json,application/json">' + (pendingImport ? ' <span class="muted small" id="imp-kept">Using the file chosen before the client switch: ' + esc(pendingImport.name) + "</span>" : "") + '</p><div id="imp-sum"></div><p class="note muted" id="imp-msg" hidden></p>'
       + (prev ? '<div class="actions"><button class="btn sm" id="restore">Restore previous copy (' + esc(prev.release || "?") + ")</button><span class=\"muted small\">seed " + esc(prev.seed_version || "?") + ", replaced " + esc(new Date(prev.replaced_at).toLocaleString()) + "</span></div>" : '<p class="note muted">No previous copy is kept yet; the first import keeps the current one.</p>');
     const restore = $("#restore");
     if (restore) restore.onclick = async () => {
@@ -736,11 +785,9 @@
       if (!r.ok) { restore.disabled = false; return say("#imp-msg", "Not restored: " + errMsg(r) + ".", "warn"); }
       say("#imp-msg", "Restored seed " + ((r.json || {}).seed_version || "") + ". Reloading…", "ok"); fillLog(); await mountClient(c);
     };
-    $("#hubfile").addEventListener("change", async e => {
-      const file = e.target.files && e.target.files[0]; const sum = $("#imp-sum"); sum.innerHTML = ""; say("#imp-msg", "");
-      if (!file) return;
-      let raw; try { raw = JSON.parse(await file.text()); } catch (x) { return say("#imp-msg", "Not a JSON file: " + x.message, "warn"); }
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return say("#imp-msg", "The file is not a hub object.", "warn");
+    /* Summarise the kept file against the client now picked. The raw object is cloned first because the trim works in place. */
+    const summarise = async () => {
+      const file = { name: pendingImport.name, size: pendingImport.size }, raw = JSON.parse(JSON.stringify(pendingImport.raw)); const sum = $("#imp-sum"); sum.innerHTML = ""; say("#imp-msg", "");
       if (!window.HubTrim) return say("#imp-msg", "The trim script did not load; reload the page.", "warn");
       const report = HubTrim.trimReport(raw), hub = HubTrim.trimHub(raw);
       if (!hub.seed_version) { const rel = (hub.model.meta && hub.model.meta.release) || "r"; hub.seed_version = new Date().toISOString().slice(0, 10) + "-" + String(rel).toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-page"; }
@@ -767,15 +814,24 @@
         + row("Shared data for items that no longer exist", orphanTicks + " tick(s), " + orphanStates + " input state(s) — kept in the database, ignored by the page")
         + "</table>" + '<div class="actions"><button class="btn sm primary" id="imp-go">Confirm import</button><button class="btn sm" id="imp-cancel">Cancel</button></div>'
         + '<p class="note muted">Confirming keeps the current copy as the previous one (' + esc(curMeta.release || "none") + ") so one click restores it.</p>";
-      $("#imp-cancel").onclick = () => { sum.innerHTML = ""; e.target.value = ""; };
-      $("#imp-go").onclick = async () => {
+      if (!sum.isConnected) return;   /* the panel was redrawn (a client switch) while the shared rows were being read: the newer summarise owns the page */
+      $("#imp-cancel", sum).onclick = () => { pendingImport = null; sum.innerHTML = ""; const inp = $("#hubfile"); if (inp) inp.value = ""; const k = $("#imp-kept"); if (k) k.remove(); };
+      $("#imp-go", sum).onclick = async () => {
         $("#imp-go").disabled = true; say("#imp-msg", "Importing…");
         const r = await rpc("import_client_data", { _client_id: c.id, _seed_version: hub.seed_version, _data: { model: hub.model, checklist: hub.checklist, docs: hub.docs || {} } });
         if (!r.ok) { $("#imp-go").disabled = false; return say("#imp-msg", "Not imported: " + errMsg(r) + ".", "warn"); }
         say("#imp-msg", "Imported " + esc(m.meta.release || "") + " (seed " + hub.seed_version + "). Previous copy kept" + ((r.json || {}).previous_seed_version ? " (seed " + (r.json || {}).previous_seed_version + ")" : "") + ". Reloading…", "ok");
-        fillLog(); await mountClient(c);
+        pendingImport = null; fillLog(); await mountClient(c);
       };
+    };
+    $("#hubfile").addEventListener("change", async e => {
+      const file = e.target.files && e.target.files[0]; $("#imp-sum").innerHTML = ""; say("#imp-msg", "");
+      if (!file) return;
+      let raw; try { raw = JSON.parse(await file.text()); } catch (x) { return say("#imp-msg", "Not a JSON file: " + x.message, "warn"); }
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return say("#imp-msg", "The file is not a hub object.", "warn");
+      pendingImport = { name: file.name, size: file.size, raw }; await summarise();
     });
+    if (pendingImport) await summarise();
   }
 
   /* 5. The record of admin actions, newest first. Written by triggers and functions; admins read. */
@@ -823,5 +879,10 @@
     return mountWorkspace(user);
   }
   window.addEventListener("hashchange", () => { if (hashParams().get("access_token") || hashParams().get("error")) render(); else wsRoute(); });
-  render();
+  loadConfig().then(() => {
+    const problem = configProblem();
+    if (problem) { app.innerHTML = '<div class="ws-signin"><div class="signin"><span class="tag">' + esc(TAG) + '</span><h2>Not configured</h2><p class="err" role="alert" id="cfg-err">' + esc(problem) + "</p></div></div>"; return; }
+    document.documentElement.dataset.wsProject = CFG.project;
+    render();
+  });
 })();

@@ -1,5 +1,20 @@
 {
-  "url": "https://pubdptxwqkffvmptmtmk.supabase.co",
-  "publishable_key": "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy",
-  "note": "The publishable key is public by design: it only grants what row level security allows. The secret key never goes in this repo."
+  "note": "Which project the Workspace talks to is decided by the host the page is served from (assets/ws-next.js, loadConfig): the live entry for the hosts it lists, the dev entry for every other host (localhost, previews). URLs and publishable keys only. A publishable key is public by design: it grants only what row level security allows. The secret key and the database password never go in this repo. captcha.site_key and mail.from are optional: empty means off.",
+  "projects": {
+    "dev": {
+      "name": "threaded-workspace-dev (invented data only)",
+      "url": "https://pubdptxwqkffvmptmtmk.supabase.co",
+      "publishable_key": "sb_publishable_yCMyhT-AB8lUMGHk1dJixQ_RdA24mNy",
+      "captcha": { "provider": "turnstile", "site_key": "" },
+      "mail": { "from": "" }
+    },
+    "live": {
+      "name": "PLACEHOLDER: the live project, in its own organisation, real client data",
+      "url": "https://LIVE-PROJECT-REF.supabase.co",
+      "publishable_key": "sb_publishable_LIVE_KEY_GOES_HERE",
+      "hosts": ["threadedautomation.com", "www.threadedautomation.com"],
+      "captcha": { "provider": "turnstile", "site_key": "" },
+      "mail": { "from": "" }
+    }
+  }
 }

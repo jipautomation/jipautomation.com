@@ -5,7 +5,9 @@
    Reads the project URL and publishable key from supabase/project.json.
 
    Usage:
-     node tools/backend-check.mjs <email> [--other-client <slug>] [--second-user <email>] [--expect-locked]
+     node tools/backend-check.mjs <email> [--project dev|live] [--other-client <slug>] [--second-user <email>] [--expect-locked]
+   --project picks the entry of supabase/project.json to test (default dev). SUPABASE_URL and
+   SUPABASE_PUBLISHABLE_KEY in the environment override it.
    The password is prompted (or read from CHECK_PASS). It is never written anywhere.
    --second-user <email>: after the first user's tick probe, signs in as this second user (password
    prompted, or CHECK_PASS2) and proves the first user's tick is invisible to them. Meant for
@@ -38,8 +40,12 @@ import { randomUUID } from "node:crypto";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cfg = JSON.parse(readFileSync(join(ROOT, "supabase/project.json"), "utf8"));
-const URL_ = (process.env.SUPABASE_URL || cfg.url).replace(/\/$/, "");
-const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || cfg.publishable_key;
+const projectArg = (() => { const i = process.argv.indexOf("--project"); return i > 0 ? process.argv[i + 1] : "dev"; })();
+const proj = (cfg.projects || {})[projectArg] || (cfg.projects ? null : cfg);
+if (!proj) { console.error("supabase/project.json has no project named '" + projectArg + "' (use --project dev or --project live)"); process.exit(2); }
+const URL_ = (process.env.SUPABASE_URL || proj.url || "").replace(/\/$/, "");
+const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || proj.publishable_key || "";
+if (/PLACEHOLDER|GOES[-_]HERE|LIVE-PROJECT-REF/i.test(URL_ + " " + KEY)) { console.error("The '" + projectArg + "' entry in supabase/project.json is still a placeholder; fill in its URL and publishable key first."); process.exit(2); }
 const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks", "input_states", "admin_actions", "client_data_previous"];
 const ADMIN_FUNCS = [["set_client_status", { _client_id: "00000000-0000-0000-0000-000000000000", _status: {} }], ["import_client_data", { _client_id: "00000000-0000-0000-0000-000000000000", _seed_version: "probe", _data: { model: {}, checklist: {} } }], ["restore_client_data", { _client_id: "00000000-0000-0000-0000-000000000000" }]];
 
@@ -99,7 +105,7 @@ async function secondFactor(me) {
   return { token: v.json.access_token, userId: me.userId };
 }
 
-console.log("Project " + URL_);
+console.log("Project " + projectArg + " at " + URL_);
 
 /* 1. Signed out */
 console.log("\nSigned out (publishable key only)");
@@ -305,7 +311,7 @@ if (!admin) {
   const pv = await rest("client_data_previous", "select=client_id,seed_version", { token: T });
   check(pv.ok, "admin reads previous hub copies (" + rows(pv).length + ")");
   const st = await api("/rest/v1/rpc/set_client_status", { method: "POST", token: T, body: { _client_id: randomUUID(), _status: {} } });
-  check(!refused(st) && (st.status === 400 || st.status === 404) && /No hub is loaded/.test(errText(st) || ""), "admin passes the gate into set_client_status (unknown client answers 'No hub is loaded', HTTP " + st.status + ")");
+  check(!refused(st) && st.status === 400 && /No hub is loaded/.test(errText(st) || ""), "admin passes the gate into set_client_status (unknown client answers 'No hub is loaded', HTTP " + st.status + ")");
   const em = rows(await rest("profiles", "select=user_id,email", { token: T }));
   check(em.length >= 1 && em.every(p => typeof p.email === "string"), "admin sees every user's email (" + em.length + " rows)");
   const self = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: T, body: { role: "client" }, prefer: "return=representation" });
