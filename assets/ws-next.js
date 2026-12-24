@@ -231,13 +231,13 @@
     const s = RT.sub; s.joinRef = String(++RT.ref);
     rtSend({ topic: s.topic, event: "phx_join", ref: s.joinRef, join_ref: s.joinRef, payload: {
       config: { broadcast: { ack: false, self: false }, presence: { key: "" }, private: false,
-        postgres_changes: [{ event: "*", schema: "public", table: "checklist_ticks", filter: "client_id=eq." + s.clientId }] },
+        postgres_changes: ["checklist_ticks", "input_states"].map(t => ({ event: "*", schema: "public", table: t, filter: "client_id=eq." + s.clientId })) },
       access_token: session && session.access_token } });
   }
   function rtToken() { if (RT.sub && session) rtSend({ topic: RT.sub.topic, event: "access_token", payload: { access_token: session.access_token }, ref: String(++RT.ref) }); }
   function rtSubscribe(clientId, onChange, onStatus) {
     rtUnsubscribe();
-    RT.sub = { topic: "realtime:ticks:" + clientId, clientId, onChange, onStatus, joinRef: null };
+    RT.sub = { topic: "realtime:shared:" + clientId, clientId, onChange, onStatus, joinRef: null };
     if (RT.ws && RT.ws.readyState === 1) rtJoin(); else rtOpen();
   }
   function rtUnsubscribe() {
@@ -251,34 +251,57 @@
      viewed; "hub/ken" and "hub/notes" accept writes and keep nothing (hub.js already keeps
      them in localStorage). The merge rule is the loader's: the import's done list, then
      tick rows on top (done=true adds, done=false removes). */
-  function makeShared(client, importDone, ticks) {
-    const sh = { client, importDone: importDone.slice(), serverDone: null, listeners: [], dead: false, note: "", pending: null, refetching: false, touched: new Set(), refused: "" };
+  function makeShared(client, importDone, ticks, importKen, states) {
+    /* Two shared documents, one pattern. "hub/checklist" is backed by checklist_ticks and
+       "hub/ken" (the Inputs Needed statuses and notes) by input_states. For both, the import's
+       own starting state is the base and the table's rows override it item by item. */
+    const sh = { client, importDone: importDone.slice(), importKen: importKen || {}, serverDone: null, serverKen: null, listeners: { checklist: [], ken: [] }, dead: false, note: "", pending: {}, refetching: {}, touched: new Set(), touchedKen: new Set(), refused: "", refusedWhat: "" };
     const merge = rows => { const d = new Set(sh.importDone); rows.forEach(t => { if (t.done) d.add(t.item_id); else d.delete(t.item_id); }); return d; };
-    sh.serverDone = merge(ticks);
-    const emit = () => {
+    const mergeKen = rows => { const m = {}; Object.keys(sh.importKen).forEach(id => { m[id] = Object.assign({ status: "open", note: "" }, sh.importKen[id]); }); rows.forEach(r => { m[r.item_id] = { status: r.status || "open", note: r.note || "" }; }); return m; };
+    const copyKen = () => { const m = {}; Object.keys(sh.serverKen).forEach(id => { m[id] = Object.assign({}, sh.serverKen[id]); }); return m; };
+    sh.serverDone = merge(ticks); sh.serverKen = mergeKen(states || []);
+    const snapOf = key => ({ exists: true, data: () => key === "checklist" ? { done: [...sh.serverDone] } : { items: copyKen() } });
+    const emit = key => {
       if (sh.dead) return;
-      const snap = { exists: true, data: () => ({ done: [...sh.serverDone] }) };
-      sh.listeners.forEach(fn => { try { fn(snap); } catch (e) { } });
-      /* hub.js re-renders its own checklist page on a change; the Dashboard and Support pages
-         (ours) show tick counts too, so they are re-rendered here. */
+      const snap = snapOf(key);
+      /* hub.js takes the new state but skips its redraw while a note box is focused (so typing is
+         never interrupted). The page is then stale; the focusout handler in mountClient redraws it
+         once the user has left the box and their own pending save has gone through. */
+      if (key === "ken") { const ae = document.activeElement; sh.kenStale = !!(ae && ae.matches && ae.matches("#hubView textarea[data-note]")); }
+      sh.listeners[key].forEach(fn => { try { fn(snap); } catch (e) { } });
+      /* hub.js re-renders its own Checklist and Inputs Needed pages on a change; the Dashboard and
+         Support pages (ours) show counts from both, so they are re-rendered here. */
       refreshCounts(); const pg = parseRoute(); if (pg === "dashboard" || pg === "support") wsRoute();
     };
-    const refetch = async () => {
+    const SRC = { checklist: ["checklist_ticks", "select=item_id,done&client_id=eq." + client.id], ken: ["input_states", "select=item_id,status,note&client_id=eq." + client.id] };
+    const refetchOne = async key => {
       if (sh.dead) return;
-      if (sh.refetching) { sh.pending = true; return; }
-      sh.refetching = true;
-      try { const r = await rest("checklist_ticks", "select=item_id,done&client_id=eq." + client.id); if (r.ok && !sh.dead) { sh.serverDone = merge(rows(r)); emit(); } }
+      if (sh.refetching[key]) { sh.pending[key] = true; return; }
+      sh.refetching[key] = true;
+      try { const r = await rest(SRC[key][0], SRC[key][1]); if (r.ok && !sh.dead) { if (key === "checklist") sh.serverDone = merge(rows(r)); else sh.serverKen = mergeKen(rows(r)); emit(key); } }
       catch (e) { }
-      sh.refetching = false; if (sh.pending) { sh.pending = false; refetch(); }
+      sh.refetching[key] = false; if (sh.pending[key]) { sh.pending[key] = false; refetchOne(key); }
     };
-    sh.refetch = refetch;
-    sh.noteFor = () => sh.refused ? "Your last tick was not saved: " + sh.refused + " Reload the page, or sign in again. Notes stay in this browser."
-      : RT.status === "live" ? "Ticks are shared live with everyone on this workspace. Notes stay in this browser."
-      : RT.status === "error" ? "Ticks are saved to the database. Live updates are unavailable here" + (RT.why ? " (" + RT.why + ")" : "") + "; reload to see others' ticks. Notes stay in this browser."
-      : "Ticks are saved to the database. Connecting for live updates… Notes stay in this browser.";
+    /* A Realtime change names its table; without one (or for a reconnect) both are re-read. */
+    sh.emit = emit;
+    sh.refetch = table => { if (table === "checklist_ticks") return refetchOne("checklist"); if (table === "input_states") return refetchOne("ken"); refetchOne("checklist"); refetchOne("ken"); };
+    const what = () => parseRoute() === "ken" ? "Statuses and notes" : "Ticks";
+    sh.noteFor = () => sh.refused ? "Your last " + sh.refusedWhat + " was not saved: " + sh.refused + " Reload the page, or sign in again."
+      : RT.status === "live" ? what() + " are shared live with everyone on this workspace."
+      : RT.status === "error" ? what() + " are saved to the database. Live updates are unavailable here" + (RT.why ? " (" + RT.why + ")" : "") + "; reload to see others' changes."
+      : what() + " are saved to the database. Connecting for live updates…";
+    const write = async (table, body, label, key) => {
+      const r = await rest(table, "on_conflict=client_id,item_id", { method: "POST", body, headers: { Prefer: "resolution=merge-duplicates,return=minimal" } });
+      if (!r.ok) {
+        sh.refused = (r.status === 401 || r.status === 403) ? "the database refused it (your access may have changed)." : errMsg(r) + "."; sh.refusedWhat = label;
+        syncNote(); refetchOne(key);
+        const e = new Error(sh.refused); e.code = (r.status === 401 || r.status === 403) ? "not_granted" : "error"; throw e;
+      }
+      sh.refused = ""; sh.refusedWhat = "";
+    };
     const docs = {
       "hub/checklist": {
-        onSnapshot(cb) { sh.listeners.push(cb); setTimeout(() => { if (!sh.dead) cb({ exists: true, data: () => ({ done: [...sh.serverDone] }) }); }, 0); return () => { sh.listeners = sh.listeners.filter(f => f !== cb); }; },
+        onSnapshot(cb) { sh.listeners.checklist.push(cb); setTimeout(() => { if (!sh.dead) cb(snapOf("checklist")); }, 0); return () => { sh.listeners.checklist = sh.listeners.checklist.filter(f => f !== cb); }; },
         async set(val) {
           if (sh.dead) return;
           /* hub.js hands over its whole done list 700 ms after a click. Only the items the user
@@ -289,14 +312,22 @@
           const ids = [...sh.touched]; sh.touched.clear();
           const changes = ids.map(id => ({ client_id: client.id, item_id: id, done: want.has(id), ticked_by: me.user.id }));
           if (!changes.length) return;
-          const r = await rest("checklist_ticks", "on_conflict=client_id,item_id", { method: "POST", body: changes, headers: { Prefer: "resolution=merge-duplicates,return=minimal" } });
-          if (!r.ok) {
-            sh.refused = (r.status === 401 || r.status === 403) ? "the database refused it (your access may have changed)." : errMsg(r) + ".";
-            syncNote(); refetch();
-            const e = new Error(sh.refused); e.code = (r.status === 401 || r.status === 403) ? "not_granted" : "error"; throw e;
-          }
-          sh.refused = "";
+          await write("checklist_ticks", changes, "tick", "checklist");
           changes.forEach(c => { if (c.done) sh.serverDone.add(c.item_id); else sh.serverDone.delete(c.item_id); });
+        }
+      },
+      "hub/ken": {
+        onSnapshot(cb) { sh.listeners.ken.push(cb); setTimeout(() => { if (!sh.dead) cb(snapOf("ken")); }, 0); return () => { sh.listeners.ken = sh.listeners.ken.filter(f => f !== cb); }; },
+        async set(val) {
+          if (sh.dead) return;
+          /* Same rule: only the items whose status select or note box this user changed are
+             written, with the status and note this map gives them. */
+          const items = (val && val.items) || {};
+          const ids = [...sh.touchedKen]; sh.touchedKen.clear();
+          const changes = ids.filter(id => items[id]).map(id => ({ client_id: client.id, item_id: id, status: items[id].status || "open", note: items[id].note || "", set_by: me.user.id }));
+          if (!changes.length) return;
+          await write("input_states", changes, "change", "ken");
+          changes.forEach(c => { sh.serverKen[c.item_id] = { status: c.status, note: c.note }; });
         }
       }
     };
@@ -304,7 +335,7 @@
     sh.db = { doc: path => docs[path] || local };
     return sh;
   }
-  function teardownShared() { if (shared) { shared.dead = true; shared.listeners = []; } shared = null; rtUnsubscribe(); try { delete window.claude; } catch (e) { window.claude = undefined; } }
+  function teardownShared() { if (shared) { shared.dead = true; shared.listeners = { checklist: [], ken: [] }; } shared = null; rtUnsubscribe(); try { delete window.claude; } catch (e) { window.claude = undefined; } }
 
   /* ---------- the workspace (in #dash) ---------- */
   function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("failed " + src)); document.head.appendChild(s); }); }
@@ -346,10 +377,11 @@
      policies: a client user gets rows for its own client only, whatever id is asked for. */
   async function fetchClientBundle(client) {
     const q = "client_id=eq." + client.id;
-    const [cd, ticks, metrics] = await Promise.all([
+    const [cd, ticks, metrics, states] = await Promise.all([
       rest("client_data", "select=seed_version,data,imported_at&" + q),
       rest("checklist_ticks", "select=item_id,done&" + q),
-      rest("metrics_daily", "select=*&" + q + "&order=day.asc")
+      rest("metrics_daily", "select=*&" + q + "&order=day.asc"),
+      rest("input_states", "select=item_id,status,note&" + q)
     ]);
     const data = rows(cd)[0];
     let hub = null;
@@ -361,8 +393,9 @@
       rows(ticks).forEach(t => { if (t.done) done.add(t.item_id); else done.delete(t.item_id); });
       hub = { seed_version: data.seed_version || "", model: d.model, checklist: Object.assign({}, d.checklist, { done: [...done] }), docs: d.docs || {} };
       hub.importDone = (d.checklist.done || []).slice();
+      hub.importKen = ((d.model.ken_tracker || {}).state || {}).items || {};
     }
-    return { client, hub, ticks: rows(ticks), metrics: rows(metrics), imported_at: data && data.imported_at };
+    return { client, hub, ticks: rows(ticks), metrics: rows(metrics), states: rows(states), imported_at: data && data.imported_at };
   }
 
   async function mountClient(client) {
@@ -385,13 +418,20 @@
         lastHubClient = client.id;
         /* Shared ticks: hub.js sees a "db" capability backed by checklist_ticks + Realtime. The
            shim is installed per client and torn down before the next one. */
-        shared = makeShared(client, b.hub.importDone, b.ticks);
+        shared = makeShared(client, b.hub.importDone, b.ticks, b.hub.importKen, b.states);
         const sh = shared;
         const hv = $("#hubView");
-        if (hv && !hv.dataset.tickListener) { hv.dataset.tickListener = "1"; hv.addEventListener("change", e => { const cb = e.target; if (cb && cb.matches && cb.matches("input[type=checkbox][data-id]") && shared) shared.touched.add(cb.dataset.id); }, true); }
+        if (hv && !hv.dataset.tickListener) {
+          hv.dataset.tickListener = "1";
+          const touch = e => { const t = e.target; if (!t || !t.matches || !shared) return; if (t.matches("input[type=checkbox][data-id]")) shared.touched.add(t.dataset.id); else if (t.matches("select[data-status]")) shared.touchedKen.add(t.dataset.status); else if (t.matches("textarea[data-note]")) shared.touchedKen.add(t.dataset.note); };
+          hv.addEventListener("change", touch, true); hv.addEventListener("input", touch, true);
+          /* After leaving a note box: hub.js saves the note 900 ms after the last keystroke and hands
+             it over 700 ms later, so the catch-up redraw waits past both. */
+          hv.addEventListener("focusout", e => { const t = e.target; if (!t || !t.matches || !t.matches("textarea[data-note]") || !shared) return; const sh = shared; setTimeout(() => { const ae = document.activeElement; if (sh === shared && !sh.dead && sh.kenStale && !(ae && ae.matches && ae.matches("#hubView textarea[data-note]"))) sh.emit("ken"); }, 1800); }, true);
+        }
         window.claude = { use: cap => Promise.resolve(cap === "db" && shared === sh ? sh.db : null) };
         JipHub.init(b.hub, { main: $("#hubView"), admin: isBuilder(), onRender: () => { refreshCounts(); syncNote(); restoreFocus(); } });
-        rtSubscribe(client.id, () => sh.refetch(), () => syncNote());
+        rtSubscribe(client.id, p => sh.refetch(p && p.data && p.data.table), () => syncNote());
         hubState = "ready"; refreshCounts();
       } else { hubState = "none"; $$(".side .cnt", dash).forEach(el => el.textContent = ""); }
     } catch (e) { hubState = "error"; console.error(e); }
@@ -435,8 +475,16 @@
   /* hub.js rebuilds the checklist on every change, which drops keyboard focus to the page body.
      The last focused checkbox is remembered and re-focused after each render, without scrolling. */
   let lastFocus = null;
-  document.addEventListener("focusin", e => { const t = e.target; if (t && t.matches && t.matches("#hubView input[type=checkbox][data-id]")) lastFocus = t.id; });
-  function restoreFocus() { if (!lastFocus || (document.activeElement && document.activeElement !== document.body)) return; const el = document.getElementById(lastFocus); if (el) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } } }
+  /* lastFocus is a selector for the control hub.js will rebuild under the user: a tick box or an
+     Inputs Needed status select, re-found by its item id after a render. A note box is not in the
+     list: hub.js never re-renders while one is focused, so its text and caret are never at risk.
+     Leaving a control on purpose (Tab, a click elsewhere) clears the memory, so a later live update
+     cannot pull focus back; a control that vanished in a render fires no focusout, or one for an
+     element that is no longer connected, and the memory is kept for restoreFocus. */
+  const FOCUSABLE = [["#hubView input[type=checkbox][data-id]", t => "#" + CSS.escape(t.id)], ["#hubView select[data-status]", t => '#hubView select[data-status="' + CSS.escape(t.dataset.status) + '"]']];
+  document.addEventListener("focusin", e => { const t = e.target; if (!t || !t.matches) return; for (const [sel, key] of FOCUSABLE) if (t.matches(sel)) { lastFocus = key(t); return; } });
+  document.addEventListener("focusout", e => { const t = e.target; if (!t || !t.matches || !FOCUSABLE.some(([sel]) => t.matches(sel))) return; setTimeout(() => { if (t.isConnected) lastFocus = null; }, 0); });
+  function restoreFocus() { if (!lastFocus || (document.activeElement && document.activeElement !== document.body)) return; const el = $(lastFocus); if (el) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } } }
   /* After sign-in, focus goes to the page's main heading. On a Build Hub page, which hub.js
      re-renders as soon as the shared store answers, it goes to the first navigation link instead. */
   function focusStart() { const hubShown = $("#hubView") && !$("#hubView").hidden; const h = (!hubShown && $("#dashUi .main h1, #dashUi .main h2")) || $("#side a"); if (!h) return; if (!h.hasAttribute("tabindex") && h.tagName !== "A") h.setAttribute("tabindex", "-1"); try { h.focus({ preventScroll: true }); } catch (e) { h.focus(); } }

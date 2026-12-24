@@ -40,7 +40,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cfg = JSON.parse(readFileSync(join(ROOT, "supabase/project.json"), "utf8"));
 const URL_ = (process.env.SUPABASE_URL || cfg.url).replace(/\/$/, "");
 const KEY = process.env.SUPABASE_PUBLISHABLE_KEY || cfg.publishable_key;
-const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks"];
+const TABLES = ["clients", "profiles", "client_data", "metrics_daily", "checklist_ticks", "input_states"];
 
 const args = process.argv.slice(2), opt = {};
 const FLAGS = new Set(["expect-locked", "expect-mfa-gate"]);
@@ -135,7 +135,7 @@ if (expectMfaGate) {
   check((claimsOf(me.token).aal || "aal1") === "aal1", "token is aal1");
   const prof = rows(await rest("profiles", "select=*", { token: me.token }));
   check(prof.length === 1 && prof[0].user_id === me.userId && prof[0].role === "admin", "sees only own profile row, role admin (" + prof.length + " rows)");
-  for (const t of ["clients", "client_data", "metrics_daily", "checklist_ticks"]) { const r = await rest(t, "select=*&limit=5", { token: me.token }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status)); }
+  for (const t of ["clients", "client_data", "metrics_daily", "checklist_ticks", "input_states"]) { const r = await rest(t, "select=*&limit=5", { token: me.token }); check(r.ok && rows(r).length === 0, t + ": " + (r.ok ? rows(r).length + " rows" : "HTTP " + r.status)); }
   const ins = await rest("clients", "", { method: "POST", token: me.token, body: { slug: "probe-" + randomUUID().slice(0, 8), name: "probe" }, prefer: "return=representation" });
   check(refused(ins), "creating a client refused at aal1 (HTTP " + ins.status + ")");
   const up = await rest("profiles", "user_id=eq." + me.userId, { method: "PATCH", token: me.token, body: { display_name: "probe" }, prefer: "return=representation" });
@@ -168,7 +168,7 @@ if (admin) check(rows(cl).length >= 1, "admin sees " + rows(cl).length + " clien
 else if (!clientId) check(rows(cl).length === 0, "user with no client sees no clients (" + rows(cl).length + ")");
 else check(rows(cl).length === 1 && rows(cl)[0].id === clientId, "sees exactly own client (" + rows(cl).map(c => c.slug).join(", ") + ")");
 
-for (const t of ["client_data", "metrics_daily", "checklist_ticks"]) {
+for (const t of ["client_data", "metrics_daily", "checklist_ticks", "input_states"]) {
   const r = await rest(t, "select=client_id", { token: T });
   const ids = [...new Set(rows(r).map(x => x.client_id))];
   if (admin) pass(t + ": " + rows(r).length + " rows across " + ids.length + " client(s)");
@@ -235,6 +235,50 @@ if (!admin) {
 }
 
 /* 5. Another client by name */
+/* 5. Inputs Needed states and notes: same rules as ticks */
+console.log("\nInput states");
+if (clientId) {
+  const item = "check-script-probe";
+  const ins = await rest("input_states", "", { method: "POST", token: T, body: { client_id: clientId, item_id: item, status: "asked", note: "probe note", set_by: me.userId }, prefer: "return=representation" });
+  if (canTick) {
+    check(ins.status === 201, role + " can set a state and note for own client (HTTP " + ins.status + ")");
+    const up = await rest("input_states", "client_id=eq." + clientId + "&item_id=eq." + item, { method: "PATCH", token: T, body: { status: "answered", note: "probe answered" }, prefer: "return=representation" });
+    check(up.ok && rows(up).length === 1 && rows(up)[0].status === "answered", role + " can change it (HTTP " + up.status + ")");
+    if (opt["second-user"]) {
+      const em2 = String(opt["second-user"]).toLowerCase();
+      console.log("\n  Second user " + em2 + " looks for that state");
+      const pw2 = await ask("Password for " + em2, "CHECK_PASS2");
+      try {
+        let me2 = await signIn(em2, pw2); me2 = await secondFactor(me2);
+        const seen = await rest("input_states", "select=client_id,item_id,note&item_id=eq." + item, { token: me2.token });
+        const mine2 = rows(await rest("profiles", "select=user_id,role,client_id", { token: me2.token })).find(p => p.user_id === me2.userId) || {};
+        const same = mine2.client_id === clientId, admin2 = mine2.role === "admin";
+        if (same || admin2) check(seen.ok && rows(seen).length === 1, em2 + " is " + (admin2 ? "an admin" : "on the same client") + " and sees the state (" + rows(seen).length + ")");
+        else {
+          check(seen.ok && rows(seen).length === 0, em2 + " (" + (mine2.role || "?") + " of another client) does not see the state or its note (" + rows(seen).length + " rows)");
+          const all2 = rows(await rest("input_states", "select=client_id", { token: me2.token }));
+          check(all2.every(r => r.client_id !== clientId), em2 + " sees no " + role + "'s-client states at all (" + all2.length + " rows, none for that client)");
+          const w2 = await rest("input_states", "", { method: "POST", token: me2.token, body: { client_id: clientId, item_id: item + "-x", status: "open", note: "", set_by: me2.userId }, prefer: "return=representation" });
+          check(refused(w2), em2 + " cannot write a state for that client (HTTP " + w2.status + ")");
+          const p2 = await rest("input_states", "client_id=eq." + clientId + "&item_id=eq." + item, { method: "PATCH", token: me2.token, body: { note: "tampered" }, prefer: "return=representation" });
+          check((p2.ok && rows(p2).length === 0) || refused(p2), em2 + " cannot change that client's note (HTTP " + p2.status + ", " + (p2.ok ? rows(p2).length : 0) + " rows touched)");
+          const still = rows(await rest("input_states", "select=note&client_id=eq." + clientId + "&item_id=eq." + item, { token: T }))[0] || {};
+          check(still.note === "probe answered", "the note is unchanged afterwards");
+        }
+        await api("/auth/v1/logout", { method: "POST", token: me2.token }).catch(() => { });
+      } catch (e) { fail("second user could not sign in: " + e.message); }
+    }
+    const del = await rest("input_states", "client_id=eq." + clientId + "&item_id=eq." + item, { method: "DELETE", token: T, prefer: "return=representation" });
+    check(del.ok && rows(del).length === 1, role + " can remove the probe state (HTTP " + del.status + ")");
+    const spoof = await rest("input_states", "", { method: "POST", token: T, body: { client_id: clientId, item_id: item + "-2", status: "open", set_by: randomUUID() }, prefer: "return=representation" });
+    check(refused(spoof), "state stamped with another user id refused (HTTP " + spoof.status + ")");
+  } else check(refused(ins), role + " cannot set a state (HTTP " + ins.status + ")");
+}
+if (!admin) {
+  const r = await rest("input_states", "", { method: "POST", token: T, body: { client_id: randomUUID(), item_id: "foreign", status: "open", set_by: me.userId }, prefer: "return=representation" });
+  check(refused(r), "state for another client refused (HTTP " + r.status + ")");
+}
+
 if (opt["other-client"]) {
   console.log("\nOther client '" + opt["other-client"] + "'");
   const r = await rest("clients", "select=id,slug&slug=eq." + encodeURIComponent(opt["other-client"]), { token: T });

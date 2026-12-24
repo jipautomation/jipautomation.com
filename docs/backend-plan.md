@@ -217,6 +217,22 @@ icon rail (icons keep their names as tooltips and accessible labels, Sign out st
 rail), remembered per browser, keyboard-operable, animated unless reduced motion is on, and
 absent on phones where the drawer stays.
 
+Shared Inputs Needed states and notes (same session): `supabase/migrations/0006_input_states.sql`
+adds `input_states` (client_id, item_id, status open/asked/answered, note, set_by, set_at; primary
+key client_id + item_id), the checklist_ticks policies verbatim (read: own client or admin; write:
+`app.can_tick` and set_by = the writer), a set_at trigger, and the table in the Realtime
+publication. The page's shared store backs hub.js's "hub/ken" document with it, the same way
+"hub/checklist" is backed by ticks: the import's `ken_tracker.state.items` is the base, rows
+override it, only the items whose select or note box the user touched are written, one Realtime
+channel per client now carries both tables, and the page note reads "Statuses and notes are
+shared live…" or "Your last change was not saved: …". Who may write is unchanged: hub.js draws
+the status select and note box only for admins and builders; a client still sees the items and
+a Reply by email link, and the database refuses a client's write anyway. While a note box is
+focused hub.js skips its redraw, so a change from another viewer is drawn two seconds after
+the box is left. The unused `notes.entries` store key (no page reads or writes it) stays local.
+`tools/backend-check.mjs` has an "Input states" section: a second user of another client sees
+no state or note, cannot write one, cannot change one, and the note is intact afterwards.
+
 Not proven here, because this container cannot reach the project: that Supabase Realtime
 accepts the publishable key on the WebSocket URL and delivers `postgres_changes` under these
 policies (the page shows "live updates unavailable" with the server's reason if not); that
@@ -230,8 +246,9 @@ Build Hub page) and replace that client's `client_data`. The import applies the 
 `tools/hub-compose.mjs` applies today (journey, deal documents and sources from the client
 removed, document archive emptied, asks section retitled), stamps `seed_version`, and shows
 a summary before writing. The trimming logic is already in `tools/hub-trim.mjs`, shared by
-`tools/hub-to-sql.mjs` and, from this session, the page. Inputs-needed states (asked,
-answered) move to the database here too, with the same shim as ticks. Test: edit the next gate, reload the client Workspace, see it with
+`tools/hub-to-sql.mjs` and, from this session, the page. (Inputs-needed states and notes
+were moved to the database ahead of this session; see `0006_input_states.sql` above.) Test:
+edit the next gate, reload the client Workspace, see it with
 no deploy; import a file and see the new release; a client user gets nothing on the admin
 route and every write is refused. By hand: none.
 
