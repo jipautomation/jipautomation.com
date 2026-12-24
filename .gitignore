@@ -1,7 +1,6 @@
 node_modules/
-# Plaintext hub data never enters the repo; only assets/hub/*.enc.json does.
+# A composed hub file (tools/hub-compose.mjs without --out) never enters the repo: import it on the admin page.
 assets/hub/*.plain.*
-assets/hub/*.js
 # Backend: no env files or Supabase CLI state in the repo. Only the publishable key is public.
 .env
 .env.*

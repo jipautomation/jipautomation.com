@@ -1,6 +1,6 @@
 /* Build Hub renderer for the database-backed Workspace (hub-next.js): hub.js with every client-specific
    phrase read from the client's own hub copy (model.copy) and a neutral default otherwise. Loaded by
-   workspace-next.html; the live site loads assets/hub.js unchanged.
+   workspace.html.
    Originally: Legacy Build Hub, ported from the Cowork artifact to run inside the Threaded Automation workspace.
    Pages render into a container the workspace provides; the workspace owns the sidebar and routing. */
 window.JipHub = (function () {

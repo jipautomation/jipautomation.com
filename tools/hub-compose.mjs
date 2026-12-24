@@ -18,7 +18,8 @@
    file --out names: give a path outside the repo so the client's content never sits in it.
    --copy merges a JSON object into model.copy: the client-specific wording the Workspace shows
    (page titles, the People and Glossary intros, the principal's name, the contact address).
-   Then: node tools/hub-keys.mjs seal <hub> <user>.
+   Then: import the file on the Workspace's admin page (Settings > Import hub file), or
+   node tools/hub-to-sql.mjs <slug> <file> for a SQL file to paste into the SQL editor.
    <ticks.json> is {"done":[...]} as the hub's shared database holds it (collection hub, doc checklist). */
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -79,4 +80,4 @@ const out = opt.out || join(ROOT, "assets/hub/" + hub + ".plain.json");
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(plain, null, 2) + "\n");
 const p2 = checklist.sections.filter(s => String(s.phase || 2) === "2"), t = p2.reduce((n, s) => n + s.items.length, 0), d = p2.reduce((n, s) => n + s.items.filter(it => checklist.done.indexOf(it.id) >= 0).length, 0);
-console.log("Wrote " + out + " — " + (model.meta && model.meta.release) + " of " + (model.meta && model.meta.updated) + ", seed " + seed + ", " + d + " of " + t + " Phase 2 items ticked, " + Buffer.byteLength(JSON.stringify(plain)) + " plaintext bytes. Next: node tools/hub-keys.mjs seal " + hub + " <user>");
+console.log("Wrote " + out + " — " + (model.meta && model.meta.release) + " of " + (model.meta && model.meta.updated) + ", seed " + seed + ", " + d + " of " + t + " Phase 2 items ticked, " + Buffer.byteLength(JSON.stringify(plain)) + " plaintext bytes. Next: import it on the Workspace's admin page (Settings > Import hub file).");

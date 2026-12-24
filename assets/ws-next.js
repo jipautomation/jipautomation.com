@@ -1,5 +1,5 @@
 /* Workspace (next): the database-backed Workspace on a test page, plain fetch, no library.
-   Loaded only by workspace-next.html. The live site does not load this file.
+   Loaded by workspace.html.
 
    Session 2: sign in with email + password against Supabase Auth (second factor if enrolled),
    forgot password, set a new password from the email link, two-factor enrolment for admins,

@@ -1,5 +1,5 @@
 /* Workspace (next): Dashboard and Metrics views fed from the database.
-   Loaded only by workspace-next.html (a test page). The live site does not load this file.
+   Loaded by workspace.html.
 
    The layout and most of the wording are the live site's (assets/site.js); the numbers now
    come from three database sources instead of a hand-written baseline:
