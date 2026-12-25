@@ -1,0 +1,19 @@
+# GitHub Pages builds this site with Jekyll (there is no .nojekyll file) and publishes every
+# file in the repository unless it is listed here. The documentation and the command-line tools
+# stay in git but are not pages. supabase/ is deliberately not excluded: the Workspace loads
+# /supabase/project.json at sign-in.
+#
+# Setting exclude replaces the defaults, so they are repeated below: Pages keeps CNAME out of
+# the published files (the custom domain is read from the repository), and Jekyll keeps its
+# own housekeeping files out.
+exclude:
+  - docs
+  - tools
+  - CNAME
+  - Gemfile
+  - Gemfile.lock
+  - node_modules
+  - vendor/bundle/
+  - vendor/cache/
+  - vendor/gems/
+  - vendor/ruby/
